@@ -8,6 +8,7 @@
 #include "game_window.h"
 #include "input.h"
 #include "overlay.h"
+#include "paths.h"
 #include "registry.h"
 
 #include <cstdio>
@@ -41,7 +42,7 @@ std::atomic<void*> g_gameHwnd{ nullptr };
 std::atomic<int>  g_inputReset{ 0 };
 
 #ifndef PBZFM_VERSION_STR
-#define PBZFM_VERSION_STR "0.6.0"
+#define PBZFM_VERSION_STR "0.7.0"
 #endif
 const char* const kVersion = PBZFM_VERSION_STR;
 
@@ -128,11 +129,30 @@ DWORD WINAPI InitThreadProc(LPVOID) {
         return 0;
     }
 
-    const std::wstring iniPath = RootFile(L"PBZFM.ini");
-    if (g_cfg.Load(iniPath)) {
-        Log("config loaded: %ls", iniPath.c_str());
+    // 0.7.0: distribution vs user state. The mod folder is what the mod
+    // manager (Vortex) deploys and watches - any runtime write there trips
+    // "modified outside Vortex", and a re-deploy restores the original bytes,
+    // silently wiping the settings. The factory ini stays in the mod folder
+    // READ-ONLY; the writable copy lives in <Documents>\PBZ\PBZFM and is the
+    // only config file this module ever saves to.
+    const std::wstring distIni = RootFile(L"PBZFM.ini");
+    const std::wstring userIni = UserStateFile(L"PBZFM.ini");
+    if (g_cfg.Load(distIni)) {
+        Log("factory config loaded (read-only): %ls", distIni.c_str());
     } else {
-        Log("config not found, defaults in use (%ls is written on save)", iniPath.c_str());
+        Log("no factory config (%ls) - compiled defaults in use", distIni.c_str());
+    }
+    if (userIni != distIni) {   // equal = Documents fallback to the mod root (see paths.cpp)
+        if (g_cfg.Load(userIni)) {
+            Log("user config loaded: %ls", userIni.c_str());
+        } else if (g_cfg.Save(userIni)) {
+            // First run on the 0.7.0 layout (or a fresh install): seed the
+            // user file from the factory/compiled state so existing values
+            // migrate once. From now on saves never touch the mod folder.
+            Log("user config seeded: %ls", userIni.c_str());
+        } else {
+            Log("ERROR: user config seed failed: %ls - the next menu save retries", userIni.c_str());
+        }
     }
     g_toggleVk.store(g_cfg.toggleVk, std::memory_order_relaxed);
     // Published before InputStart: the hook thread reads the chord list from
@@ -146,7 +166,7 @@ DWORD WINAPI InitThreadProc(LPVOID) {
     // 或本构建没编引擎后端）则回退到旧路径，行为与 0.5.x 一致。
     const bool engineInput = EnginePortInit(InputModeFromString(g_cfg.inputMode.c_str()));
 
-    if (!OverlayStart(&g_gw, &g_cfg, &g_i18n, iniPath)) {
+    if (!OverlayStart(&g_gw, &g_cfg, &g_i18n, userIni)) {
         Log("overlay failed to start - module dormant (see earlier log lines)");
         // B2: a failed init must not leave the game window subclassed for the
         // rest of the session. OverlayStop() is safe here (its thread handle
@@ -363,6 +383,14 @@ BOOL APIENTRY DllMain(HMODULE self, DWORD reason, LPVOID) {
 extern "C" {
 
 __declspec(dllexport) void PBZFM_Shutdown() { pbzfm::RequestShutdown(); }
+
+// v3 optional export: ask the overlay to close. Defers via g_closeRequest, which
+// the overlay thread consumes at frame start (SetVisible(false)) - never mutates
+// menu state mid-ImGui-frame, so page render callbacks may call it freely.
+// NOTE: lives OUTSIDE the PBZFM_TEST_HOOKS block - this is a supported client API.
+__declspec(dllexport) void PBZFM_CloseMenu(void) {
+    g_closeRequest.store(true, std::memory_order_release);
+}
 
 // M8: automation-only exports. PBZFM_TEST_HOOKS is OFF in release builds, so
 // these injection hooks never reach players; the host regression turns it on.

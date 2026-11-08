@@ -124,15 +124,17 @@ void ApplyPbzTheme(float windowOpacity) {
     s_lastWindowOpacity = windowOpacity;
     ImGuiStyle& s = ImGui::GetStyle();
 
-    // Sharp, hairline-outlined geometry - the game's HUD frames everything
-    // with 1px strokes and has no rounded corner anywhere.
+    // Sharp window shell (the corner-bracket chrome needs square corners);
+    // controls and popups get a light rounding so they read as soft HUD
+    // elements against the hairline frames. JSON themes can override all of
+    // these through ApplyFloatStyle().
     s.WindowRounding = 0.0f;
     s.ChildRounding = 0.0f;
-    s.PopupRounding = 0.0f;
-    s.FrameRounding = 0.0f;
-    s.TabRounding = 0.0f;
-    s.ScrollbarRounding = 0.0f;
-    s.GrabRounding = 0.0f;
+    s.PopupRounding = 4.0f;
+    s.FrameRounding = 4.0f;
+    s.TabRounding = 4.0f;
+    s.ScrollbarRounding = 6.0f;
+    s.GrabRounding = 4.0f;
 
     s.WindowBorderSize = 1.0f;   // silver hairline around the panel
     s.ChildBorderSize = 0.0f;    // inner regions divide by color, not stroke

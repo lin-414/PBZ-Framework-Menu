@@ -18,6 +18,7 @@ int  clicks = 0;
 int  hotkeys = 0;
 int  boolVal = 0;
 float btnRect[4] = { -1, -1, -1, -1 };
+float comboRect[4] = { -1, -1, -1, -1 };
 
 void SaveState() {
     FILE* f = nullptr;
@@ -52,6 +53,24 @@ void RenderCustomPage(void*) {
     sprintf_s(line, sizeof(line), "clicks: %d", clicks);
     api.Text(line);
     api.TextDisabled("Press F9 in gameplay to fire the registered hotkey.");
+
+    // Hidden-label rows (ImGui "##id" display convention): the pill switch and
+    // the combo draw no label text, the paired slider/button carry it - the
+    // same pattern client mods use ([Switch ##id][SameLine labeled slider] and
+    // [Button][SameLine Combo ##id]). Keeps the 0.7.0 hand-drawn widget family
+    // from ever printing the raw "##..." id string.
+    static int hiddenToggle = 0;
+    static float hiddenVal = 1.0f;
+    api.Checkbox("##demo_hidden_switch", &hiddenToggle);
+    api.SameLine();
+    api.SliderFloat("暗角强度 (0=关闭)", &hiddenVal, 0.0f, 2.0f, "%.2f");
+
+    static int preset = 0;
+    static const char* const presets[3] = { "预设 1", "预设 2", "预设 3" };
+    api.Button("保存预设");
+    api.SameLine();
+    api.Combo("##demo_hidden_combo", &preset, presets, 3);
+    api.LastItemRect(comboRect);   // host clicks here to screenshot the popup
 }
 
 void OnHotkey(void*) {
@@ -117,6 +136,14 @@ extern "C" __declspec(dllexport) bool PBZFMDEMO_GetButton(long* x, long* y) {
     if (!x || !y || btnRect[0] < 0) return false;
     *x = (long)((btnRect[0] + btnRect[2]) * 0.5f);
     *y = (long)((btnRect[1] + btnRect[3]) * 0.5f);
+    return true;
+}
+
+// Popup regression target: the hidden-label combo's on-screen center.
+extern "C" __declspec(dllexport) bool PBZFMDEMO_GetCombo(long* x, long* y) {
+    if (!x || !y || comboRect[0] < 0) return false;
+    *x = (long)((comboRect[0] + comboRect[2]) * 0.5f);
+    *y = (long)((comboRect[1] + comboRect[3]) * 0.5f);
     return true;
 }
 

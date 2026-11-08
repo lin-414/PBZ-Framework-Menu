@@ -26,6 +26,25 @@ enum class InputBackend {
     Engine,
 };
 
+// APlayerController 的 IgnoreMoveInput / IgnoreLookInput 是 uint8 **堆叠计数**
+// （Set*(true) 加一，Set*(false) 减一），不是布尔开关。引擎后端每 200ms 的兜底
+// 重写如果无条件再 Set(true)，菜单开几秒就会叠几十层，关菜单时只减一层 → 视角
+// 永久冻结。这个纯逻辑记录"我们加了几层"，并只在读回发现游戏清零时补一层。
+// 放在无引擎头文件的这里，host 单测可以直接回归。
+struct IgnoreLockTracker {
+    bool active = false;      // 我们是否成功加过锁
+    int  layers = 0;          // 我们当前加了几层（退出时逐层减回）
+    bool preIgnored = false;  // 进入菜单前游戏自己是否已持有同类锁
+
+    void Reset() { active = false; layers = 0; preIgnored = false; }
+    void OnFreeze(bool alreadyIgnored) { active = true; layers = 1; preIgnored = alreadyIgnored; }
+    bool NeedsReassert(bool currentlyIgnored) const { return active && !currentlyIgnored; }
+    // Is*InputIgnored()==false 说明计数已经归零（我们之前加的层全没了），
+    // 这次 Set(true) 只重新持有 1 层——不能把历史调用次数累加进释放层数。
+    void OnReassert() { if (active) layers = 1; }
+    int  LayersToRelease() const { return active ? layers : 0; }
+};
+
 const char* InputModeName(InputMode m);            // "auto" / "engine" / "os"
 InputMode   InputModeFromString(const char* s);    // 未知值 -> Auto
 

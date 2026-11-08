@@ -40,6 +40,7 @@
 #include <Windows.h>
 
 #include <atomic>
+#include <initializer_list>
 #include <string>
 #include <vector>
 
@@ -60,7 +61,11 @@ UObject* g_pawn = nullptr;      // 当前被我们屏蔽过 bBlockInput 的 Pawn
 bool g_blockWrotePc = false, g_blockOrigPc = false;
 bool g_blockWrotePawn = false, g_blockOrigPawn = false;
 bool g_cursorWrote = false, g_cursorOrig = false;
-bool g_ignoreWrote = false;
+// IgnoreMoveInput / IgnoreLookInput 在 APlayerController 里是 uint8 **堆叠计数**
+// （Set(true) 加一、Set(false) 减一），不是布尔开关。必须记下我们自己加了几层，
+// 退出时配对减回去——否则每 200ms 的兜底重写会把计数堆到几十层，关菜单后视角永久卡死。
+// 纯逻辑在 engine_port.h 的 IgnoreLockTracker（host 单测可覆盖）。
+IgnoreLockTracker g_moveLock, g_lookLock;
 
 Hook::GlobalCallbackId g_tickId = Hook::ERROR_ID;
 
@@ -165,22 +170,70 @@ bool ReadBool(UObject* owner, const char* name, bool& out) {
     return true;
 }
 
-// 调 void SetXxxInput(bool)：按参数名找属性、写值、ProcessEvent
-bool InvokeBoolSetter(UObject* owner, const char* functionName, const char* paramName, bool value) {
+// 调 void SetXxxInput(bool)：按参数名找属性、写值、ProcessEvent。
+// 参数名允许候选（不同 UE 版本/分支的 SetIgnore*Input 参数名不完全一致）。
+bool InvokeBoolSetterAny(UObject* owner, const char* functionName,
+                         std::initializer_list<const char*> paramNames, bool value) {
     if (!IsOk(owner)) return false;
     const RC::StringType wideFn = WidenAscii(functionName);
     UFunction* fn = RawGetFunction(owner, wideFn.c_str());
     if (fn == nullptr) return false;
 
-    const RC::StringType wideParam = WidenAscii(paramName);
-    FProperty* param = RawGetPropertyByName(fn, wideParam.c_str());
-    if (param == nullptr || !param->IsA<FBoolProperty>()) return false;
+    FProperty* param = nullptr;
+    for (const char* name : paramNames) {
+        const RC::StringType wideParam = WidenAscii(name);
+        FProperty* candidate = RawGetPropertyByName(fn, wideParam.c_str());
+        if (candidate != nullptr && candidate->IsA<FBoolProperty>()) {
+            param = candidate;
+            break;
+        }
+    }
+    if (param == nullptr) return false;
 
     const int32 size = RawStructureSize(fn);
     std::vector<uint8_t> buffer(static_cast<size_t>(size > 0 ? size : 1), 0);
     static_cast<FBoolProperty*>(param)->SetPropertyValueInContainer(buffer.data(), value);
     RawProcessEvent(owner, fn, buffer.data());
     return true;
+}
+
+// 调无参、无返回值的 UFunction（ResetIgnore*Input）。
+bool InvokeVoidNoArgs(UObject* owner, const char* functionName) {
+    if (!IsOk(owner)) return false;
+    const RC::StringType wideFn = WidenAscii(functionName);
+    UFunction* fn = RawGetFunction(owner, wideFn.c_str());
+    if (fn == nullptr) return false;
+    const int32 size = RawStructureSize(fn);
+    std::vector<uint8_t> buffer(static_cast<size_t>(size > 0 ? size : 1), 0);
+    RawProcessEvent(owner, fn, buffer.data());
+    return true;
+}
+
+// 调 bool IsXxxInputIgnored()：ProcessEvent 后从 ReturnValue 读结果。
+bool InvokeBoolGetter(UObject* owner, const char* functionName, bool& out) {
+    if (!IsOk(owner)) return false;
+    const RC::StringType wideFn = WidenAscii(functionName);
+    UFunction* fn = RawGetFunction(owner, wideFn.c_str());
+    if (fn == nullptr) return false;
+    const int32 size = RawStructureSize(fn);
+    if (size <= 0) return false;
+    std::vector<uint8_t> buffer(static_cast<size_t>(size), 0);
+    RawProcessEvent(owner, fn, buffer.data());
+    FProperty* ret = RawGetPropertyByName(fn, L"ReturnValue");
+    if (ret == nullptr || !ret->IsA<FBoolProperty>()) return false;
+    out = static_cast<FBoolProperty*>(ret)->GetPropertyValueInContainer(buffer.data());
+    return true;
+}
+
+bool ReadIgnoreFlag(bool look, bool& out) {
+    return InvokeBoolGetter(g_pc, look ? "IsLookInputIgnored" : "IsMoveInputIgnored", out);
+}
+
+bool SetIgnoreFlag(bool look, bool value) {
+    return InvokeBoolSetterAny(g_pc, look ? "SetIgnoreLookInput" : "SetIgnoreMoveInput",
+                               { look ? "bNewLookInput" : "bNewMoveInput", "bIgnore",
+                                 look ? "NewLookInput" : "NewMoveInput" },
+                               value);
 }
 
 // 真正在玩的那个 PlayerController 一定同时有 Player(ULocalPlayer) 和 Pawn；
@@ -207,6 +260,36 @@ void LogFailureOnce(const char* what) {
 }
 
 // ------------------------------------------------------------ 冻结/恢复
+// IgnoreMoveInput / IgnoreLookInput 是 uint8 堆叠计数：Set(true) 加一，Set(false)
+// 减一。这里严格记录“我们加了几层”，退出时逐层配对减回去；绝不把每 200ms 的
+// 兜底重写再当成一次新的 Set(true)（那会把计数堆到几十层，关菜单后视角永久卡死）。
+void ReleaseIgnoreLocks(bool look, const IgnoreLockTracker& tracker) {
+    const int locks = tracker.LayersToRelease();
+    if (!tracker.active || locks <= 0) return;
+    const char* label = look ? "Look" : "Move";
+    const bool preIgnored = tracker.preIgnored;
+    int released = 0;
+    for (int i = 0; i < locks; ++i) {
+        if (SetIgnoreFlag(look, false)) ++released;
+    }
+
+    bool nowIgnored = false;
+    if (!ReadIgnoreFlag(look, nowIgnored)) {
+        // 读不到状态时不能赌：宁可清掉一把可能的游戏锁，也不能让视角永久卡死。
+        InvokeVoidNoArgs(g_pc, look ? "ResetIgnoreLookInput" : "ResetIgnoreMoveInput");
+        Log("[engine] WARNING: %s lock state unreadable after %d release(s) - Reset fallback", label, released);
+        return;
+    }
+    if (!preIgnored && nowIgnored) {
+        InvokeVoidNoArgs(g_pc, look ? "ResetIgnoreLookInput" : "ResetIgnoreMoveInput");
+        Log("[engine] WARNING: %s lock still set after releasing %d layer(s) - Reset cleared it", label, released);
+    } else if (preIgnored && !nowIgnored) {
+        // 进入菜单前游戏自己就持有同类锁：补回一层，保持游戏原本的状态。
+        SetIgnoreFlag(look, true);
+        Log("[engine] %s lock was already held before the menu - re-applied", label);
+    }
+}
+
 bool Freeze() {
     if (g_frozen) return true;
     if (!IsOk(g_pc)) g_pc = FindPlayerController();
@@ -222,19 +305,25 @@ bool Freeze() {
     UObject* pawn = ReadObjectProperty(g_pc, "Pawn");
     g_pawn = IsOk(pawn) ? pawn : nullptr;
     if (g_pawn != nullptr) g_blockWrotePawn = WriteBool(g_pawn, "bBlockInput", true, &g_blockOrigPawn);
-    const bool move = InvokeBoolSetter(g_pc, "SetIgnoreMoveInput", "bNewMoveInput", true);
-    const bool look = InvokeBoolSetter(g_pc, "SetIgnoreLookInput", "bNewLookInput", true);
-    g_ignoreWrote = move || look;
+
+    bool preMove = false, preLook = false;
+    const bool preMoveRead = ReadIgnoreFlag(false, preMove);
+    const bool preLookRead = ReadIgnoreFlag(true, preLook);
+    g_moveLock.Reset();
+    g_lookLock.Reset();
+    if (SetIgnoreFlag(false, true)) g_moveLock.OnFreeze(preMoveRead && preMove);
+    if (SetIgnoreFlag(true, true)) g_lookLock.OnFreeze(preLookRead && preLook);
     g_cursorWrote = WriteBool(g_pc, "bShowMouseCursor", true, &g_cursorOrig);
 
-    if (!g_blockWrotePc && !g_ignoreWrote) {
+    if (!g_blockWrotePc && !g_moveLock.active && !g_lookLock.active) {
         LogFailureOnce("bBlockInput / SetIgnore*Input");
         return false;
     }
     g_frozen = true;
     g_lastEnsureMs = GetTickCount64();
-    Log("[engine] menu open - frozen (bBlockInput=%d ignore=%d cursor=%d)",
-        (int)g_blockWrotePc, (int)g_ignoreWrote, (int)g_cursorWrote);
+    Log("[engine] menu open - frozen (bBlockInput=%d move=%d look=%d cursor=%d, preIgnored move=%d look=%d)",
+        (int)g_blockWrotePc, (int)g_moveLock.active, (int)g_lookLock.active, (int)g_cursorWrote,
+        (int)g_moveLock.preIgnored, (int)g_lookLock.preIgnored);
     return true;
 }
 
@@ -248,7 +337,9 @@ void EnsureFrozen() {
         // PC 换代/失效：旧指针上写的位已经没有意义，按新对象重新冻结。
         g_pc = FindPlayerController();
         if (!IsOk(g_pc)) return;
-        g_blockWrotePc = g_blockWrotePawn = g_cursorWrote = g_ignoreWrote = false;
+        g_blockWrotePc = g_blockWrotePawn = g_cursorWrote = false;
+        g_moveLock.Reset();
+        g_lookLock.Reset();
         g_pawn = nullptr;
         g_frozen = false;
         Freeze();
@@ -270,30 +361,43 @@ void EnsureFrozen() {
         g_pawn = pawn;
     }
 
-    // 轴屏蔽没有可读回的等效属性，直接重写（5Hz × 两次 ProcessEvent，可忽略）。
-    if (g_ignoreWrote) {
-        InvokeBoolSetter(g_pc, "SetIgnoreMoveInput", "bNewMoveInput", true);
-        InvokeBoolSetter(g_pc, "SetIgnoreLookInput", "bNewLookInput", true);
+    // 轴锁只在“读回成功且确认游戏把它清零”时补一层；读不到状态时跳过补锁，
+    // 绝不把“读失败”当成未锁（否则在缺少 getter 的引擎版本上又会 5Hz 堆层）。
+    bool moveIgnored = false;
+    const bool moveRead = ReadIgnoreFlag(false, moveIgnored);
+    if (moveRead && g_moveLock.NeedsReassert(moveIgnored) && SetIgnoreFlag(false, true)) {
+        g_moveLock.OnReassert();
+        Log("[engine] re-asserted SetIgnoreMoveInput (the game reset it, layer=%d)", g_moveLock.layers);
+    }
+    bool lookIgnored = false;
+    const bool lookRead = ReadIgnoreFlag(true, lookIgnored);
+    if (lookRead && g_lookLock.NeedsReassert(lookIgnored) && SetIgnoreFlag(true, true)) {
+        g_lookLock.OnReassert();
+        Log("[engine] re-asserted SetIgnoreLookInput (the game reset it, layer=%d)", g_lookLock.layers);
     }
     if (g_cursorWrote) WriteBool(g_pc, "bShowMouseCursor", true, nullptr);
 }
 
 void Unfreeze() {
     if (!g_frozen) return;
+    const int moveLocks = g_moveLock.LayersToRelease();
+    const int lookLocks = g_lookLock.LayersToRelease();
     if (IsOk(g_pc)) {
         if (g_blockWrotePc) WriteBool(g_pc, "bBlockInput", g_blockOrigPc, nullptr);
         UObject* pawn = ReadObjectProperty(g_pc, "Pawn");
         if (g_blockWrotePawn && IsOk(pawn)) WriteBool(pawn, "bBlockInput", g_blockOrigPawn, nullptr);
-        if (g_ignoreWrote) {
-            InvokeBoolSetter(g_pc, "SetIgnoreMoveInput", "bNewMoveInput", false);
-            InvokeBoolSetter(g_pc, "SetIgnoreLookInput", "bNewLookInput", false);
-        }
+        ReleaseIgnoreLocks(false, g_moveLock);
+        ReleaseIgnoreLocks(true, g_lookLock);
         if (g_cursorWrote) WriteBool(g_pc, "bShowMouseCursor", g_cursorOrig, nullptr);
+    } else if (g_moveLock.active || g_lookLock.active) {
+        Log("[engine] WARNING: PlayerController gone before unfreeze - axis locks died with it");
     }
-    g_blockWrotePc = g_blockWrotePawn = g_cursorWrote = g_ignoreWrote = false;
+    g_blockWrotePc = g_blockWrotePawn = g_cursorWrote = false;
+    g_moveLock.Reset();
+    g_lookLock.Reset();
     g_pawn = nullptr;
     g_frozen = false;
-    Log("[engine] menu closed - input restored");
+    Log("[engine] menu closed - input restored (moveLocks=%d lookLocks=%d)", moveLocks, lookLocks);
 }
 
 // ------------------------------------------------------------ 游戏线程入口

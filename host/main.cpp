@@ -458,6 +458,12 @@ int main(int argc, char** argv) {
         Log("CreateWindow failed err=%lu", GetLastError());
         return 1;
     }
+    // Regression runs share the desktop with whatever the developer has open;
+    // keep the host window above normal windows so the BitBlt shots capture
+    // the host + menu, not e.g. a browser that happens to overlap the rect.
+    // The overlay is topmost too and raised after this, so it stays on top.
+    SetWindowPos(g_hwnd, HWND_TOPMOST, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW);
 
     char selfPath[MAX_PATH]{};
     GetModuleFileNameA(nullptr, selfPath, MAX_PATH);
@@ -527,7 +533,9 @@ int main(int argc, char** argv) {
     SetTimer(g_hwnd, 7, 5200, nullptr);   // click demo button (queried)
     SetTimer(g_hwnd, 8, 5800, nullptr);   // shot 03_custom_page
     SetTimer(g_hwnd, 9, 6400, nullptr);   // shot 03b
-    SetTimer(g_hwnd, 13, 6900, nullptr);  // click footer settings button (bottom-left)
+    SetTimer(g_hwnd, 21, 6600, nullptr);  // click demo combo (custom page still selected)
+    SetTimer(g_hwnd, 22, 6900, nullptr);  // shot 06_combo_popup
+    SetTimer(g_hwnd, 13, 7150, nullptr);  // click footer settings button (bottom-left)
     SetTimer(g_hwnd, 14, 7700, nullptr);  // shot 05_settings_page
     SetTimer(g_hwnd, 10, 8400, nullptr);  // F8 close
     SetTimer(g_hwnd, 11, 9600, nullptr);  // F9 demo hotkey
@@ -598,6 +606,23 @@ int main(int argc, char** argv) {
                     SendClickAt(pbzfm::layout::kSettingsBtnCx, pbzfm::layout::kSettingsBtnCy);
                     break;
                 case 14: SaveShot("05_settings_page.png"); break;
+                case 21: {
+                    // Popup regression: open the demo combo and screenshot its
+                    // option-card popup. Runs while the custom page is still
+                    // selected (the combo rect was recorded at timer 7/8).
+                    auto getCombo = (PBZFMDEMO_GetButtonFn)GetProcAddress(g_demo, "PBZFMDEMO_GetCombo");
+                    if (getCombo) {
+                        long cx = 0, cy = 0;
+                        if (getCombo(&cx, &cy)) {
+                            Log("demo combo center %ld,%ld (queried)", cx, cy);
+                            SendClickAt((float)cx, (float)cy);
+                        } else {
+                            Log("demo combo position unavailable (page not rendered?)");
+                        }
+                    }
+                    break;
+                }
+                case 22: SaveShot("06_combo_popup.png"); break;
                 case 10:
                     Log("F8 (close)");
                     if (g_synthetic && pfnToggleMenu) pfnToggleMenu(false); else SendKey(VK_F8);

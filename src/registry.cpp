@@ -212,6 +212,18 @@ Section* RegistryFindPath(const char* path_utf8) {
     return FindPathLocked(path_utf8 ? path_utf8 : "");
 }
 
+std::vector<std::string> RegistryPathPrefixes(const char* path_utf8) {
+    std::vector<std::string> segs = SplitPath(path_utf8 ? path_utf8 : "");
+    std::vector<std::string> out;
+    out.reserve(segs.size());
+    std::string built;
+    for (const std::string& seg : segs) {
+        built = built.empty() ? EscapeSegment(seg) : built + "/" + EscapeSegment(seg);
+        out.push_back(built);
+    }
+    return out;
+}
+
 std::string RegistryPathOf(const Section* node) {
     if (!node) return {};
     std::lock_guard<std::recursive_mutex> lock(g_mtx);

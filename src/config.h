@@ -43,6 +43,29 @@ struct Config {
     float uiOpacity = 0.94f;  // menu window background alpha
     // Theme selector: "ink" = built-in 玄墨鎏金, else themes\<name>.json stem.
     std::string theme = "ink";
+    // v0.7.0 fonts: base font file stem ("" = system msyh/malgun chain; resolved
+    // in <ModRoot>\fonts and <UserStateDir>\fonts) and its base size in px.
+    // fontSize only changes FontSizeBase - the UiScaleNow() ratio and the whole
+    // 4K panel-scaling logic are unaffected.
+    std::string fontFile = "";
+    float fontSize = 18.0f;
+
+    // 0.7.0 [ui]: last on-screen panel rect, stored as FRACTIONS of the game
+    // window's client area so a rect survives resolution changes and other
+    // aspect ratios (values may exceed 1.0 when the panel is bigger than the
+    // window; the restore clamps back in). A rect is only written once the
+    // user actually moved/resized the panel; w/h <= 0 or x/y < 0 means "never
+    // adjusted" (layout defaults). Legacy 0.7.0-rc files hold absolute pixels
+    // (values > 2.0) - adopted once by the menu, then re-persisted as fractions.
+    float panelX = -1.0f, panelY = -1.0f;
+    float panelW = 0.0f,  panelH = 0.0f;
+
+    // 0.7.0 [session]: what the menu showed when it last closed. lastSection
+    // is an escaped registry path ("" = none); the menu drops it on restore
+    // when the node no longer exists (its mod did not load this session).
+    std::string lastSection;
+    int  lastPage = 0;
+    bool lastSettings = false;
     // demo settings (stand in for real mod settings until the schema API exists)
     float fov     = 90.0f;
     bool  freeze  = false;

@@ -6,13 +6,18 @@
 **快捷键呼出的游戏内设置界面**、多语言、以及可由框架统一编辑的模组配置（含键位）。
 模组如何注册自己的分区、设置页与热键，见《模组作者接入指南》。
 
-当前状态：**0.6.0**。输入方案与截图直通（0.2.0/0.3.3）已实机验证，机制与实机铁律
+当前状态：**0.7.0**。输入方案与截图直通（0.2.0/0.3.3）已实机验证，机制与实机铁律
 详见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)；验证记录在
 [docs/VERIFIED.md](docs/VERIFIED.md)。0.4.0 是面向模组作者的一版（SDK API 版本 2）：
 
 - **ABI 兼容策略**：必需核心 + 可选导出。旧头文件配新框架继续工作，新功能在旧框架上
   退化为 NULL 指针（判空调用），导出名与签名一旦发布永不更改（[sdk/pbzfm.h](sdk/pbzfm.h)，
   API 版本 3）；
+- **用户态与分发包分离（0.7.0）**：模组目录从此只读——Vortex 等模组管理器不再报
+  “文件在管理器外被修改”，管理器重部署/升级也不会再清掉设置；全部可写状态迁到
+  `Documents\PBZ\PBZFM\`（用户 ini、`data\<store>.json`、`Screenshots\`，旧文件首次
+  运行自动迁移）。菜单面板的位置/大小与上次打开的分区页签随配置持久化，重启即恢复
+  （照片模式工作流：呼出 → 调整 → 拍照，不再每次重摆面板）；
 - **分类树与嵌套路径**（0.5.0）：侧边栏按模组树形展开（单页模组仍是单行，会话内记忆
   展开状态），模组用 `SetSectionPath` / `ConfigCreatePath` / `AddSectionItemPath` 以
   `"我的模组/冻结方式"` 式路径声明任意层级分类，点分类右侧只显示该分类；
@@ -25,7 +30,7 @@
 - **分区生命周期**：\`RenameSection\` / \`DeleteSection\` / \`RemoveSectionItem\`；
 - **纹理 API**：\`LoadTexture\` / \`Image\` / \`DisposeTexture\`（stb_image，渲染线程上传）；
 - **Widget 扩充**：InputText / CollapsingHeader / Selectable / ProgressBar / ColorEdit3；
-- **玩家侧**：侧边栏搜索框、主题 JSON（\`themes\<name>.json\` + 设置页选择器）；
+- **玩家侧**：主题 JSON（\`themes\<name>.json\` + 设置页选择器）；
 - **工程化**：MIT LICENSE（SDK 头对客户端模组零义务）、THIRD_PARTY_NOTICES、DLL 版本
   资源（版本单一来源 CMakeLists）、CMakePresets/.clang-format、i18n 单测进 CTest。
 
@@ -67,9 +72,11 @@ ctest --test-dir build   :: i18n 单测（也可手动跑 build\i18n_test.exe）
 ## 游戏内安装（用户用模组管理器自行完成，自动化不碰游戏目录）
 
 1. 安装 [UE4SS for PBZ](https://www.nexusmods.com/phantombladezero/mods/5)（KintaroModding fork）。
-2. 用模组管理器（或手动解压）把 `dist/PBZ-Framework-Menu_0.6.0.zip` 装到
+2. 用模组管理器（或手动解压）把 `dist/PBZ-Framework-Menu_0.7.0.zip` 装到
    `<游戏目录>\platform\steam\ue4ss\Mods\`，形成
    `ue4ss\Mods\PBZFM\{dlls\PBZFM.dll, enabled.txt, PBZFM.ini, languages\}`。
+   包内的 `PBZFM.ini` 是只读出厂默认；可写的用户配置在 `Documents\PBZ\PBZFM\`
+   （模组管理器监管模组目录，运行时写入会触发“文件在管理器外被修改”）。
 3. 启动游戏按 F8；验证清单见包内 README.txt。排障先看 `Documents\PBZ\Logs\PBZFM.log`
    （系统的“文档”目录，自动创建；该位置不可写时回落到 `ue4ss\Mods\PBZFM\PBZFM.log`）。
 
@@ -115,6 +122,8 @@ docs/           架构与实机铁律 / 接入指南 / 验证记录 / 自测截�
 3. 把 PBZPhotoMode 的 ImGui 诊断面板接成第一个客户端（其 MenuView/MenuActions 快照桥
    直接复用），顺带压测 SDK v3 的事件/纹理/生命周期路径。
 4. 参考项目已验证可行的后续方向：每模组翻译文件（languages/<store>.json，模组自带
-   翻译不必等框架发版）、自定义字体文件夹 + 字形范围开关、呼出键模式（双击/长按 +
+   翻译不必等框架发版）、呼出键模式（双击/长按 +
    ConsumeToggleKey）、模组分组/归档/排序（0.5.0 已有分类树，模组组织仍开放）、
    AddWindow / AddHudElement（不暂停小窗与常驻 HUD 层）。
+   （自定义字体文件夹已于 0.7.0 落地：fonts\ 目录 + 字号设置，"字形范围开关"在
+   ImGui 1.92 动态图集下无必要——互补 CJK 字体与图标字体已永久合并、按需加载。）

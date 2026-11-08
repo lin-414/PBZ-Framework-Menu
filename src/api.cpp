@@ -9,6 +9,7 @@
 #include "registry.h"
 #include "schema.h"
 #include "textures.h"
+#include "widgets.h"
 
 #include <imgui.h>
 #include <algorithm>
@@ -379,25 +380,41 @@ __declspec(dllexport) int PBZFM_Button(const char* utf8) {
 
 __declspec(dllexport) int PBZFM_Checkbox(const char* utf8, int* v) {
     if (!utf8 || !v) return 0;
+    // v0.7.0: same pill switch the framework's own pages use. dt comes from the
+    // live frame so the knob eases exactly like the framework's own pages.
     bool b = *v != 0;
-    bool changed = ImGui::Checkbox(utf8, &b);
+    bool changed = widgets::Switch(utf8, &b, ImGui::GetIO().DeltaTime);
     *v = b ? 1 : 0;
     return changed ? 1 : 0;
 }
 
 __declspec(dllexport) int PBZFM_SliderFloat(const char* utf8, float* v, float mn, float mx, const char* fmt_utf8) {
     if (!utf8 || !v) return 0;
-    return ImGui::SliderFloat(utf8, v, mn, mx, fmt_utf8 ? fmt_utf8 : "%.3f") ? 1 : 0;
+    return widgets::SliderFloat(utf8, v, mn, mx, fmt_utf8 ? fmt_utf8 : "%.3f", 0.0f) ? 1 : 0;
 }
 
 __declspec(dllexport) int PBZFM_SliderInt(const char* utf8, int* v, int mn, int mx) {
     if (!utf8 || !v) return 0;
-    return ImGui::SliderInt(utf8, v, mn, mx) ? 1 : 0;
+    return widgets::SliderInt(utf8, v, mn, mx, 0.0f) ? 1 : 0;
+}
+
+__declspec(dllexport) int PBZFM_SliderFloatEx(const char* utf8, float* v, float mn, float mx,
+                                               const char* fmt_utf8, int flags) {
+    if (!utf8 || !v) return 0;
+    // v4 mod API: the styled slider with ImGuiSliderFlags bits (mod pages need
+    // ImGuiSliderFlags_Logarithmic for wide-range fields like focus distance).
+    return widgets::SliderFloatEx(utf8, v, mn, mx, fmt_utf8 ? fmt_utf8 : "%.3f",
+                                  flags, ImGui::GetIO().DeltaTime) ? 1 : 0;
 }
 
 __declspec(dllexport) int PBZFM_Combo(const char* utf8, int* idx, const char* const* items_utf8, int count) {
     if (!utf8 || !idx || !items_utf8 || count <= 0) return 0;
-    return ImGui::Combo(utf8, idx, items_utf8, count) ? 1 : 0;
+    // v0.7.0: framework-styled dropdown (label inside, gold caret, cinnabar
+    // accent on the selected row); semantics unchanged (in/out index).
+    const int sel = widgets::Combo(utf8, *idx, items_utf8, count);
+    if (sel == *idx) return 0;
+    *idx = sel;
+    return 1;
 }
 
 __declspec(dllexport) int PBZFM_InputText(const char* utf8, char* buf, unsigned bufSize) {
@@ -416,7 +433,7 @@ __declspec(dllexport) int PBZFM_Selectable(const char* utf8, int selected) {
 }
 
 __declspec(dllexport) void PBZFM_ProgressBar(float fraction, float width, const char* overlay_utf8) {
-    ImGui::ProgressBar(fraction, ImVec2(width > 0.f ? width : 0.f, 0.f), overlay_utf8);
+    widgets::ProgressBar(fraction, width, overlay_utf8);
 }
 
 __declspec(dllexport) int PBZFM_ColorEdit3(const char* utf8, float rgb[3]) {

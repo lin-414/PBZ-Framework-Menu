@@ -30,9 +30,19 @@
   "save": "設定を保存",
   "close_menu": "メニューを閉じる (Esc)",
   "saved": "PBZFM.ini に保存しました",
-  "search": "検索",
-  "search_hint": "入力してモッドを絞り込む…",
   "theme": "テーマ",
   "theme_builtin": "墨と金",
-  "select_hint": "左のカテゴリを選択してください"
+  "select_hint": "左のカテゴリを選択してください",
+  "footer_hints": "Esc 閉じる · Ctrl+S 保存",
+  "no_pages": "このカテゴリにページがありません",
+  "toast_captured": "キャプチャ: ",
+  "capture_waiting": "新しいキーを押してください…",
+  "capture_result": "新しいキー:",
+  "capture_conflict": "次のバインドと競合: ",
+  "capture_save": "保存",
+  "capture_cancel": "キャンセル",
+  "font": "フォント",
+  "font_system": "システム既定",
+  "font_size": "フォントサイズ",
+  "font_dir_hint": ".ttf/.otf をゲームの fonts フォルダまたは Documents\\PBZ\\PBZFM\\fonts に置いてください"
 }

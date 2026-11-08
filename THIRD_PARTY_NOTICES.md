@@ -16,6 +16,12 @@ Public domain / MIT dual license, as stated in the file header.
 
 Public domain / MIT dual license, as stated in the file header.
 
+## Font Awesome Free 6.7.2 - Solid (assets/fonts/fa-solid-900.ttf)
+
+标题栏关闭钮、toast、捕获弹窗使用的图标字体，随包分发（`assets/fonts/`）。
+字体：SIL OFL 1.1；图标设计：CC BY 4.0。Copyright (c) Fonticons, Inc.
+完整许可：assets/fonts/FONT-AWESOME-LICENSE.txt。
+
 ## UE4SS / UEPseudo (仅引擎输入版构建，未 vendored)
 
 `PBZFM_ENGINE_PORT=ON` 的构建会链接并加载 [UE4SS](https://github.com/UE4SS-RE/RE-UE4SS)

@@ -41,6 +41,10 @@ void RegistryAddPage(Section* section, const Page& page);
 Section* RegistryGetOrCreatePath(const char* path_utf8);
 Section* RegistryFindPath(const char* path_utf8);
 std::string RegistryPathOf(const Section* node);   // escaped, '/'-joined
+// Escaped prefix paths of an escaped path, leaf included ("A/B\/C" ->
+// {"A", "A/B\/C"}). Pure string work (no registry access, no lock); the menu
+// uses it to auto-expand the tree along a restored selection.
+std::vector<std::string> RegistryPathPrefixes(const char* path_utf8);
 
 // Review H8: run "resolve/create the node + use it" inside ONE registry critical
 // section. `work` receives a Section* that is only valid for the duration of

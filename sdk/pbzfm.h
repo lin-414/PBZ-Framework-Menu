@@ -80,7 +80,7 @@
 #include <windows.h>
 
 #define PBZFM_ABI_VERSION 1   /* minimum API version this header requires  */
-#define PBZFM_API_VERSION 3   /* API version of the framework build        */
+#define PBZFM_API_VERSION 4   /* API version of the framework build        */
 
 /* Modifier bits for AddHotkeyEx / ConfigAddKeyCombo (v2). A chord fires only
  * when the held modifiers match exactly - holding an extra Shift does not
@@ -90,6 +90,11 @@
 #define PBZFM_MOD_SHIFT 0x2u
 #define PBZFM_MOD_ALT   0x4u
 #define PBZFM_MOD_WIN   0x8u  /* never fires: the input hook must pass Win to the shell */
+
+/* Flags for PBZFM_SliderFloatEx (v4). Bit values mirror the vendored ImGui's
+ * ImGuiSliderFlags (currently 1.92.1); the framework passes them through to
+ * its styled slider. Other ImGuiSliderFlags bits are accepted and ignored. */
+#define PBZFM_SLIDER_LOGARITHMIC 0x20u  /* == ImGuiSliderFlags_Logarithmic */
 
 /* When building the framework itself the declarations export; client mods
  * include this header with PBZFM_EXPORTS undefined and get plain
@@ -121,6 +126,11 @@ PBZFM_API int  PBZFM_GetAbiVersion(void);
 /* v3 alias of PBZFM_GetAbiVersion; NULL on older frameworks (optional). */
 PBZFM_API int  PBZFM_GetApiVersion(void);
 PBZFM_API int  PBZFM_IsMenuOpen(void);     /* 1 while the overlay menu is visible */
+/* v3 optional: request the overlay menu to close. Deferred to the next overlay
+ * frame, so it is safe to call from a page render callback (mid-ImGui-frame).
+ * NULL on frameworks that predate it - always null-check. Intended for client
+ * flows that must hand control back to the game, e.g. "click to focus" buttons. */
+PBZFM_API void PBZFM_CloseMenu(void);
 
 /* ---- sections & pages --------------------------------------------------- */
 
@@ -216,6 +226,13 @@ PBZFM_API int  PBZFM_Button(const char* utf8);
 PBZFM_API int  PBZFM_Checkbox(const char* utf8, int* v);
 PBZFM_API int  PBZFM_SliderFloat(const char* utf8, float* v, float mn, float mx, const char* fmt_utf8);
 PBZFM_API int  PBZFM_SliderInt(const char* utf8, int* v, int mn, int mx);
+/* v4 optional: styled slider honoring PBZFM_SLIDER_* flag bits (log scale for
+ * wide-range fields). NULL when the framework predates v4 - null-check before
+ * use and fall back to PBZFM_SliderFloat. While the user drags, the track item
+ * is marked edited, so IsItemDeactivatedAfterEdit() (via the ImGui context)
+ * commits on release exactly like a stock slider. */
+PBZFM_API int  PBZFM_SliderFloatEx(const char* utf8, float* v, float mn, float mx,
+                                   const char* fmt_utf8, int flags);
 PBZFM_API int  PBZFM_Combo(const char* utf8, int* idx, const char* const* items_utf8, int count);
 /* rect of the last item in overlay-client pixels: x0, y0, x1, y1 */
 PBZFM_API void PBZFM_LastItemRect(float out_xyxy[4]);
@@ -338,6 +355,11 @@ struct PBZFM_Api {
     PBZFM_Config (*ConfigCreatePath)(const char* store_utf8, const char* path_utf8);
     /* ---- v3 alias (optional; NULL when the framework predates it) ---- */
     int      (*GetApiVersion)(void);   /* same value as GetAbiVersion, accurate name */
+    /* v3 optional (NULL on older frameworks): request the overlay menu to close;
+     * deferred to the next overlay frame - safe from page render callbacks. */
+    void (*CloseMenu)(void);
+    /* ---- v4 additions (optional; NULL when the framework predates them) ---- */
+    int  (*SliderFloatEx)(const char*, float*, float, float, const char*, int);
 };
 
 #ifdef __cplusplus
@@ -360,6 +382,7 @@ static int PBZFM_LoadApi(struct PBZFM_Api* out) {
 #define PBZFM_GET_OPT(field, name) do { *(FARPROC*)&out->field = GetProcAddress(m, name); } while (0)
     PBZFM_GET(GetAbiVersion, "PBZFM_GetAbiVersion");
     PBZFM_GET(IsMenuOpen, "PBZFM_IsMenuOpen");
+    PBZFM_GET_OPT(CloseMenu, "PBZFM_CloseMenu");
     PBZFM_GET(SetSection, "PBZFM_SetSection");
     PBZFM_GET(AddSectionItem, "PBZFM_AddSectionItem");
     PBZFM_GET(ConfigCreate, "PBZFM_ConfigCreate");
@@ -419,6 +442,7 @@ static int PBZFM_LoadApi(struct PBZFM_Api* out) {
     PBZFM_GET_OPT(AddSectionItemPath, "PBZFM_AddSectionItemPath");
     PBZFM_GET_OPT(ConfigCreatePath, "PBZFM_ConfigCreatePath");
     PBZFM_GET_OPT(GetApiVersion, "PBZFM_GetApiVersion");
+    PBZFM_GET_OPT(SliderFloatEx, "PBZFM_SliderFloatEx");
 #undef PBZFM_GET_OPT
 #undef PBZFM_GET
     if (out->GetAbiVersion() < PBZFM_ABI_VERSION) return 0;

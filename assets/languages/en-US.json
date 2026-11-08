@@ -30,9 +30,19 @@
   "save": "Save settings",
   "close_menu": "Close menu (Esc)",
   "saved": "Saved to PBZFM.ini",
-  "search": "Search",
-  "search_hint": "Type to filter mods...",
   "theme": "Theme",
   "theme_builtin": "Ink & Gold",
-  "select_hint": "Pick a category on the left"
+  "select_hint": "Pick a category on the left",
+  "footer_hints": "Esc Close · Ctrl+S Save",
+  "no_pages": "No pages in this section",
+  "toast_captured": "Captured ",
+  "capture_waiting": "Press a new key…",
+  "capture_result": "New key:",
+  "capture_conflict": "Conflicts with: ",
+  "capture_save": "Save",
+  "capture_cancel": "Cancel",
+  "font": "Font",
+  "font_system": "System default",
+  "font_size": "Font size",
+  "font_dir_hint": "Drop .ttf/.otf files into the game's fonts folder or Documents\\PBZ\\PBZFM\\fonts"
 }

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(PBZFM VERSION 0.6.0 LANGUAGES CXX)
+project(PBZFM VERSION 0.7.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -52,11 +52,13 @@ add_library(PBZFM SHARED
     src/overlay.cpp
     src/menu.cpp
     src/theme.cpp
+    src/widgets.cpp
     src/registry.cpp
     src/schema.cpp
     src/api.cpp
     src/textures.cpp
     src/files.cpp
+    src/paths.cpp
     ${CMAKE_CURRENT_BINARY_DIR}/version.rc)
 target_include_directories(PBZFM PRIVATE src sdk third_party)
 target_link_libraries(PBZFM PRIVATE imgui user32 gdi32 shell32)
@@ -200,8 +202,10 @@ add_executable(framework_test
     tests/framework_test.cpp
     tests/framework_test_stubs.cpp
     src/files.cpp
+    src/paths.cpp
     src/api.cpp
     src/schema.cpp
+    src/widgets.cpp
     src/config.cpp
     src/engine_port.cpp
     src/registry.cpp

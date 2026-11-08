@@ -11,6 +11,7 @@
 #include "config.h"
 #include "engine_port.h"
 #include "input.h"
+#include "paths.h"
 #include "pbzfm.h"
 #include "registry.h"
 #include "texture_slots.h"
@@ -38,8 +39,10 @@ void Run(const char* name, void (*fn)());
 
 std::wstring StorePath(const char* store) {
     const size_t n = std::strlen(store);
-    return pbzfm::RootFile(
-        (std::wstring(L"data\\") + std::wstring(store, store + n) + L".json").c_str());
+    // 0.7.0: stores live under the user state dir (pinned to the test root in
+    // main(); see paths.h). This must mirror schema.cpp's StorePath().
+    return pbzfm::UserStateDir() +
+           (std::wstring(L"\\data\\") + std::wstring(store, store + n) + L".json");
 }
 
 // Best-effort cleanup only: tests start by writing a known store body, so a
@@ -510,6 +513,177 @@ void TestInputModeConfig() {
     DeleteFileW(path.c_str());
 }
 
+// ---- 0.7.0: [ui] panel rect + [session] last-selection round trip ----
+// The menu restores its panel rect and opened page from these keys; the rect
+// is stored as fractions of the game window's client area (v0.7.0), a
+// half-written rect must fall back to "never adjusted" (layout defaults), and
+// a fresh config must keep the panel keys out of the file entirely.
+void TestUiSessionConfig() {
+    const std::wstring ini = pbzfm::UserStateFile(L"ui_session_test.ini");
+    DeleteFileW(ini.c_str());
+
+    pbzfm::Config live;
+    live.panelX = 0.05f; live.panelY = 0.10f; live.panelW = 0.60f; live.panelH = 0.75f;
+    live.fontFile = "NotoSansSC";
+    live.fontSize = 21.0f;
+    live.lastSection = "PBZPhotoMode/LOOK";
+    live.lastPage = 1;
+    live.lastSettings = false;
+    CHECK(live.Save(ini));
+    {
+        pbzfm::Config back;
+        CHECK(back.Load(ini));
+        CHECK(back.panelX == 0.05f && back.panelY == 0.10f);
+        CHECK(back.panelW == 0.60f && back.panelH == 0.75f);
+        CHECK(back.fontFile == "NotoSansSC");
+        CHECK(back.fontSize == 21.0f);
+        CHECK(back.lastSection == "PBZPhotoMode/LOOK");
+        CHECK(back.lastPage == 1);
+        CHECK(!back.lastSettings);
+    }
+
+    // lastSettings = true must survive so the settings page can be restored
+    pbzfm::Config live2;
+    live2.panelX = 0.02f; live2.panelY = 0.03f; live2.panelW = 0.80f; live2.panelH = 0.60f;
+    live2.lastSettings = true;
+    CHECK(live2.Save(ini));
+    {
+        pbzfm::Config back;
+        CHECK(back.Load(ini));
+        CHECK(back.lastSettings);
+        CHECK(back.panelW == 0.80f);
+    }
+
+    // an out-of-range font size is clamped back into the slider's range
+    {
+        const std::string big =
+            "[ui]\nfont_size = 40\n\n";
+        CHECK(pbzfm::WriteFileAtomic(ini, big));
+        pbzfm::Config back;
+        CHECK(back.Load(ini));
+        CHECK(back.fontSize == 26.0f);
+    }
+
+    // a rect missing one component is dropped wholesale; a negative page is 0
+    const std::string half =
+        "[ui]\npanel_x = 0.10\npanel_y = 0.20\npanel_w = 0.50\n\n[session]\nlast_page = -3\n";
+    CHECK(pbzfm::WriteFileAtomic(ini, half));
+    {
+        pbzfm::Config back;
+        CHECK(back.Load(ini));
+        CHECK(back.panelW == 0.0f && back.panelH == 0.0f && back.panelX == -1.0f);
+        CHECK(back.lastPage == 0);
+    }
+
+    // never-adjusted config: no panel keys in the file, empty session section
+    DeleteFileW(ini.c_str());
+    pbzfm::Config fresh;
+    CHECK(fresh.Save(ini));
+    const std::string clean = ReadUtf8(ini);
+    CHECK(clean.find("panel_x") == std::string::npos);
+    CHECK(clean.find("[session]") != std::string::npos);
+    DeleteFileW(ini.c_str());
+}
+
+// ---- 0.7.0: RegistryPathPrefixes (escaped path -> escaped prefixes) ----
+// The menu expands the tree along the restored selection using these.
+void TestPathPrefixes() {
+    using namespace pbzfm;
+    const std::vector<std::string> p = RegistryPathPrefixes("A/B\\/C");
+    CHECK(p.size() == 2);
+    CHECK(p[0] == "A");
+    CHECK(p[1] == "A/B\\/C");
+    CHECK(RegistryPathPrefixes("").empty());
+    CHECK(RegistryPathPrefixes("Solo").size() == 1);
+    CHECK(RegistryPathPrefixes("Solo")[0] == "Solo");
+}
+
+// ---- 0.7.0: schema store migration out of the mod folder ----
+// A store that still lives beside the mod (pre-0.7.0 layout, Vortex-managed)
+// must be adopted into the user state dir once; the legacy file stays in place
+// (the mod folder is never written to, not even a delete).
+void TestStoreMigration() {
+    const std::wstring legacy = pbzfm::RootFile(L"data\\mig_store.json");
+    DeleteFileW(legacy.c_str());
+    CHECK(WriteUtf8(legacy, "{\"fov\": 55}"));
+
+    // user dir distinct from the mod root: the migration must COPY, not alias
+    const std::wstring userDir = pbzfm::ModRoot() + L"\\userstate_mig";
+    CreateDirectoryW(userDir.c_str(), nullptr);
+    pbzfm::SetUserStateDirForTest(userDir.c_str());
+    DeleteFileW((userDir + L"\\data\\mig_store.json").c_str());
+
+    PBZFM_SetSection("TestApi/Mig");
+    PBZFM_Config cfg = PBZFM_ConfigCreate("mig_store", "Migration");
+    CHECK(cfg != nullptr);
+    if (cfg) {
+        PBZFM_ConfigAddFloat(cfg, "fov", "FOV", 70.0f, 30.0f, 120.0f, 1.0f, "%.1f");
+        CHECK(PBZFM_GetFloat(cfg, "fov") == 55.0f);   // adopted from the legacy store
+    }
+    CHECK(GetFileAttributesW((userDir + L"\\data\\mig_store.json").c_str()) != INVALID_FILE_ATTRIBUTES);
+    CHECK(GetFileAttributesW(legacy.c_str()) != INVALID_FILE_ATTRIBUTES);
+
+    // a second config for the same store reads the migrated copy (store paths
+    // now resolve to the user dir for both)
+    PBZFM_SetSection("TestApi/Mig2");
+    PBZFM_Config again = PBZFM_ConfigCreate("mig_store", "Migration reload");
+    CHECK(again != nullptr);
+    if (again) {
+        PBZFM_ConfigAddFloat(again, "fov", "FOV", 70.0f, 30.0f, 120.0f, 1.0f, "%.1f");
+        CHECK(PBZFM_GetFloat(again, "fov") == 55.0f);
+    }
+
+    DeleteFileW(StorePath("mig_store").c_str());
+    DeleteFileW(legacy.c_str());
+    RemoveDirectoryW((userDir + L"\\data").c_str());
+    RemoveDirectoryW(userDir.c_str());
+    pbzfm::SetUserStateDirForTest(pbzfm::ModRoot().c_str());   // back to the shared pin
+}
+
+// 方案 C：IgnoreMoveInput / IgnoreLookInput 是 uint8 堆叠计数。兜底轮询每 200ms
+// 无条件 Set(true) 会把计数叠到几十层，退出只减一层 → 视角永久冻结（实机
+// 2026-11-06「关菜单后鼠标不能转视角」的根因）。这里锁死"只在读回为 false 时补一层"。
+void TestIgnoreLockTracker() {
+    using namespace pbzfm;
+
+    IgnoreLockTracker move;
+    CHECK(!move.active);
+    CHECK(!move.NeedsReassert(false));   // 还没冻结：不能补
+    CHECK(move.LayersToRelease() == 0);
+
+    move.OnFreeze(false);                // 进入菜单：游戏原本未锁，我们加 1 层
+    CHECK(move.active);
+    CHECK(move.layers == 1);
+    CHECK(!move.preIgnored);
+    // 已锁着：5Hz 兜底轮询 1000 次也绝不能再加层。
+    for (int i = 0; i < 1000; ++i) {
+        if (move.NeedsReassert(true)) move.OnReassert();
+    }
+    CHECK(move.layers == 1);
+    // 游戏把锁清掉了：下一次读回才补 1 层；旧的历史层已经归零，不能再累计。
+    CHECK(move.NeedsReassert(false));
+    move.OnReassert();
+    CHECK(move.layers == 1);
+    CHECK(move.LayersToRelease() == 1);  // 只释放当前这一层
+    // 再次被游戏清零后再补，仍然是 1 层（不会无界增长）。
+    CHECK(move.NeedsReassert(false));
+    move.OnReassert();
+    CHECK(move.layers == 1);
+
+    move.Reset();
+    CHECK(!move.active);
+    CHECK(move.LayersToRelease() == 0);
+
+    // 进入前游戏自己已持锁：我们只补自己那一层，退出后仍保持 game 的锁。
+    IgnoreLockTracker look;
+    look.OnFreeze(true);
+    CHECK(look.active);
+    CHECK(look.layers == 1);
+    CHECK(look.preIgnored);
+    CHECK(!look.NeedsReassert(true));
+    CHECK(look.LayersToRelease() == 1);
+}
+
 void Run(const char* name, void (*fn)()) {
     const int before = g_failures;
     fn();
@@ -519,11 +693,18 @@ void Run(const char* name, void (*fn)()) {
 } // namespace
 
 int main() {
+    // 0.7.0: pin the user-state dir inside the test root BEFORE anything
+    // resolves it - the first UserStateDir() call would otherwise create
+    // <Documents>\PBZ\PBZFM on this machine. Every store path below resolves
+    // through the pinned dir; TestStoreMigration re-pins and restores it.
+    pbzfm::SetUserStateDirForTest(pbzfm::ModRoot().c_str());
     CreateDirectoryW(pbzfm::ModRoot().c_str(), nullptr);
-    CreateDirectoryW(pbzfm::RootFile(L"data").c_str(), nullptr);
+    CreateDirectoryW(pbzfm::UserStateDir().c_str(), nullptr);
+    CreateDirectoryW(pbzfm::RootFile(L"data").c_str(), nullptr);   // legacy layout (migration source)
 
     Run("H4 texture slots", TestTextureSlots);
     Run("H8 path escaping", TestPathEscaping);
+    Run("H8 path prefixes", TestPathPrefixes);
     Run("H8 registry concurrency", TestRegistryConcurrency);
     Run("H6/L1/L5 hotkey queue", TestHotkeyQueue);
     Run("H5 orphaned callbacks", TestPurgeOrphaned);
@@ -532,7 +713,10 @@ int main() {
     Run("key combo codec", TestKeyCodec);
     Run("L1 input queue eviction", TestInputQueueEviction);
     Run("C input backend policy", TestInputBackendPolicy);
+    Run("C ignore lock tracker", TestIgnoreLockTracker);
     Run("C input_mode config", TestInputModeConfig);
+    Run("0.7.0 ui/session config", TestUiSessionConfig);
+    Run("0.7.0 store migration", TestStoreMigration);
 
     // Leave the TLS current section outside the subtrees we delete (deleting a
     // node that is still "current" would leave a dangling thread-local pointer).

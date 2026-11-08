@@ -14,6 +14,7 @@
 #include "input.h"
 #include "menu.h"
 #include "layout.h"
+#include "paths.h"
 #include "registry.h"
 #include "schema.h"
 #include "textures.h"
@@ -28,6 +29,8 @@
 #include <imgui_impl_dx11.h>
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <vector>
@@ -116,7 +119,7 @@ struct Overlay {
     GameWindow* gw = nullptr;
     Config* cfg = nullptr;
     I18n* i18n = nullptr;
-    std::wstring iniPath;
+    std::wstring iniPath;   // 0.7.0: the USER ini (Documents\PBZ\PBZFM) - the only file we save to
     MenuUi ui;
     HANDLE thread = nullptr;
 };
@@ -169,51 +172,81 @@ LRESULT CALLBACK OverlayWndProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
     return DefWindowProcW(h, msg, w, l);
 }
 
-// The game's camera runs on raw mouse input, and on this Windows build raw
-// input survives LL-hook blocking - eating the moves is not enough. Raw input
-// registration is process-wide, one entry per device: registering re-points
-// the delivery. So on menu open the mouse entry is re-pointed at OUR overlay
-// (INPUTSINK) and the game's exact saved list is restored on close - never
-// RIDEV_REMOVE (that leaves the game without its registration and its camera
-// dead until restart, verified in-game 2026-11-01).
+// OS 钩子路径：这个游戏的镜头会读 Raw Input，且本 Windows 版本上 Raw Input 不受
+// LL 钩子阻挡 - 只吞钩子事件不够。Raw Input 注册是进程级、每设备一条，注册即重定向。
+// 所以菜单打开时把 mouse 条目改指向我们的覆盖窗（INPUTSINK），关闭时按原样恢复；
+// 任何情况下都不能用 RIDEV_REMOVE（会连游戏自己的注册一起拆掉，相机直到重启才恢复，
+// 2026-11-01 实机验证）。
 bool RawMouseIsOurs();   // defined below; the steal checks ownership first
 
-// 方案 C 之后这个函数也用在引擎模式：Raw Input 注册是**进程级**的，改指向不会
-// 影响系统输入流（录屏/截图热键照常），但能挡住"绕过 PlayerController 直接读
-// Raw Input 的输入"—— PBZPhotoMode 的镜头/动作就是这样读的，光靠引擎冻结挡不住。
-// 引擎模式下额外把键盘 entry 也改指向覆盖窗：游戏与其它模组的 Raw 键盘一起断掉。
-bool StealGameRawInput() {
-    // H1: never save an already-stolen list as "the game's". If our sink is
-    // still current, re-stealing would capture OUR entry into rawList and the
-    // close-time restore would re-register our own sink instead of the game's
-    // (camera dead until restart).
-    if (RawMouseIsOurs()) {
-        Log("[ov] raw input already points at the overlay - steal skipped");
-        return true;
-    }
+// OS 钩子路径专用：菜单打开时把进程级 mouse Raw Input 改指向覆盖窗，挡住绕过
+// LL 钩子的镜头增量。引擎模式按 engine_port.h 的 contract 完全不碰 Raw Input。
 
+// 找当前实时注册表里的 mouse 条目（有且只会有一条）。
+// 三态：Found / None / Error —— 不能把“查询失败”当成“没有条目”，否则会误清
+// 还原表并进入 only-ours，关菜单时又没有原条目可还原（相机死到重启）。
+enum class MouseQuery { Found, None, Error };
+MouseQuery QueryLiveMouseEntry(RAWINPUTDEVICE* out) {
     UINT n = 0;
+    SetLastError(0);
     GetRegisteredRawInputDevices(nullptr, &n, sizeof(RAWINPUTDEVICE));
-    std::vector<RAWINPUTDEVICE> saved(n);
-    UINT got = n;
-    if (n > 0 && GetRegisteredRawInputDevices(saved.data(), &got, sizeof(RAWINPUTDEVICE)) == 0) {
-        Log("[ov] ERROR: raw input query failed err=%lu - not stealing (game input untouched)",
-            GetLastError());
-        g_ov.rawState = kRawStealFailed;
+    const DWORD countErr = GetLastError();
+    if (n == 0) return countErr == 0 ? MouseQuery::None : MouseQuery::Error;   // 没有任何 Raw 注册
+    if (n > 4096) return MouseQuery::Error;   // 计数异常
+
+    // 文档：缓冲区不足时 GetRegisteredRawInputDevices 返回 (UINT)-1 并把
+    // puiNumDevices 更新成所需数量。必须识别 -1 并在重试前按 got 扩容，
+    // 否则 got > list.size() 时按 got 遍历会越界读。
+    for (int attempt = 0; attempt < 2; ++attempt) {
+        std::vector<RAWINPUTDEVICE> list(n);
+        UINT got = n;
+        SetLastError(0);
+        const UINT ret = GetRegisteredRawInputDevices(list.data(), &got, sizeof(RAWINPUTDEVICE));
+        const DWORD err = GetLastError();
+        if (ret != 0 && ret != 0xFFFFFFFF) {
+            if (got > list.size()) got = (UINT)list.size();   // defensive clamp
+            for (UINT i = 0; i < got; ++i) {
+                if (list[i].usUsagePage == 0x01 && list[i].usUsage == 0x02) {
+                    if (out) *out = list[i];
+                    return MouseQuery::Found;
+                }
+            }
+            return MouseQuery::None;
+        }
+        if (err == ERROR_INSUFFICIENT_BUFFER && got > n && got <= 4096) {
+            n = got;   // 两次查询之间列表增长：按新数量重试一次
+            continue;
+        }
+        return MouseQuery::Error;
+    }
+    return MouseQuery::Error;
+}
+
+bool StealGameRawInput() {
+    RAWINPUTDEVICE liveMouse{};
+    const MouseQuery live = QueryLiveMouseEntry(&liveMouse);
+    if (live == MouseQuery::Error) {
+        Log("[ov] ERROR: raw input query failed - not stealing (game input untouched)");
         return false;
     }
-    saved.resize(got);
-
-    // H1（加强版）：只要实时列表里还有**任何一条**指向本覆盖窗的条目，就说明我们
-    // 上一轮的 sink 还活着（焦点来回/游戏只重注册了部分设备时很常见）。
-    // 此时绝不能拿它当"游戏的原始注册表"存下来 —— 那会把游戏自己的 mouse/keyboard
-    // 条目永久弄丢（2026-11-05 22:15 实机：还原表被写成 only-ours，关菜单后相机死）。
-    // 正确做法：认为已经处于"已接管"状态，保留原有还原表，什么都不改。
-    if (std::any_of(saved.begin(), saved.end(),
-                    [](const RAWINPUTDEVICE& d) { return d.hwndTarget == g_ov.hwnd; })) {
-        Log("[ov] raw input: our sink is still live (%u entries) - keeping the saved restore list",
-            (unsigned)saved.size());
+    const bool hasLiveMouse = (live == MouseQuery::Found);
+    // 归属判据只用 hwndTarget（实机证明 GetRegisteredRawInputDevices 回报的 dwFlags
+    // 并不总是带 RIDEV_INPUTSINK）：即使列表里看不到我们的 sink，也不能因此
+    // 把游戏原来的 mouse 条目当成"我们的"重新保存。
+    if (hasLiveMouse && liveMouse.hwndTarget == g_ov.hwnd) {
+        if (g_ov.rawState == kRawNotStolen) g_ov.rawState = kRawStolenOnlyOurs;
+        Log("[ov] raw mouse already points at the overlay - steal skipped");
         return true;
+    }
+
+    // 还原表只在**第一次**真正接管时保存，之后任何重抢（4Hz 兜底/焦点回归）都
+    // 绝不再覆盖它。旧代码在游戏短暂清空 mouse 条目的瞬间重抢，把还原表写成
+    // "only-ours"，关菜单时 RIDEV_REMOVE 就把游戏自己的 Raw 鼠标注册永久删掉
+    // （2026-11-06 实机：关一次菜单鼠标视角就死，直到重启游戏）。
+    const bool keepSaved = (g_ov.rawState == kRawStolenWithGameEntry && !g_ov.rawList.empty());
+    if (!keepSaved) {
+        g_ov.rawList.clear();
+        if (hasLiveMouse) g_ov.rawList.push_back(liveMouse);   // 只保存我们要替换的 mouse 条目
     }
 
     RAWINPUTDEVICE ours{};
@@ -221,42 +254,22 @@ bool StealGameRawInput() {
     ours.usUsage = 0x02;               // mouse
     ours.dwFlags = RIDEV_INPUTSINK;    // deliver even though the game keeps focus
     ours.hwndTarget = g_ov.hwnd;
-    RAWINPUTDEVICE oursKb = ours;
-    oursKb.usUsage = 0x06;             // keyboard
-
-    std::vector<RAWINPUTDEVICE> next;
-    bool hadMouse = false, hadKeyboard = false;
-    for (const RAWINPUTDEVICE& d : saved) {
-        if (d.usUsagePage == 0x01 && d.usUsage == 0x02) {
-            next.push_back(ours);      // re-point the game's mouse entry at us
-            hadMouse = true;
-        } else if (d.usUsagePage == 0x01 && d.usUsage == 0x06) {
-            next.push_back(oursKb);    // re-point the game's keyboard entry at us
-            hadKeyboard = true;
-        } else {
-            next.push_back(d);         // gamepad / consumer-control entries survive verbatim
-        }
-    }
-    if (!hadMouse) next.push_back(ours);
-    // 键盘只在游戏本来就注册了的时候才顶替：本作实测 raw keyboard 根本没注册
-    // （日志 keyboard=0），硬加一个 sink 只会扩大副作用面，挡不到任何真实输入。
-    if (!hadKeyboard) {
-        // 什么都不加，保持进程注册表原样
-    }
-
-    if (!RegisterRawInputDevices(next.data(), (UINT)next.size(), sizeof(RAWINPUTDEVICE))) {
-        // H1: a failed steal leaves the process-wide registration exactly as it
-        // was. Record that so close does NOT run the "remove our sink" branch
-        // (which would delete the game's live entry).
-        Log("[ov] ERROR: raw input re-point failed err=%lu - game input untouched", GetLastError());
-        g_ov.rawState = kRawStealFailed;
+    if (!RegisterRawInputDevices(&ours, 1, sizeof(RAWINPUTDEVICE))) {
+        // A failed steal leaves the process-wide registration exactly as it was.
+        Log("[ov] ERROR: raw mouse re-point failed err=%lu - game input untouched", GetLastError());
+        // 已有有效还原表时保留状态，下次关闭仍能按原条目恢复；只有第一次接管
+        // 就失败才标记 failed（此时确实没有任何需要还原的东西）。
+        if (!keepSaved) g_ov.rawState = kRawStealFailed;
         return false;
     }
-    g_ov.rawList = std::move(saved);
-    g_ov.rawState = hadMouse ? kRawStolenWithGameEntry : kRawStolenOnlyOurs;
-    Log("[ov] raw input re-pointed to overlay (%u entries saved, mouse=%u keyboard=%u, state=%s)",
-        (unsigned)got, (unsigned)hadMouse, (unsigned)hadKeyboard,
-        hadMouse ? "with-game-entry" : "only-ours");
+
+    if (!keepSaved) {
+        g_ov.rawState = hasLiveMouse ? kRawStolenWithGameEntry : kRawStolenOnlyOurs;
+    }
+    Log("[ov] raw mouse re-pointed to overlay (restore=%s, liveMouse=%d target=%p flags=0x%X, state=%s)",
+        keepSaved ? "kept" : (hasLiveMouse ? "captured" : "none"), (int)hasLiveMouse,
+        (void*)liveMouse.hwndTarget, liveMouse.dwFlags,
+        g_ov.rawState == kRawStolenWithGameEntry ? "with-game-entry" : "only-ours");
     return true;
 }
 
@@ -268,58 +281,58 @@ void RestoreGameRawInput() {
         g_ov.rawState = kRawNotStolen;
         return;
     }
-    // H1: re-query ownership before transitioning. The game re-registers raw
-    // input when it regains focus / reinitialises its input stack, which replaces
-    // our entry; calling RIDEV_REMOVE then would destroy the game's fresh
-    // registration and freeze its camera until restart.
-    if (!RawMouseIsOurs()) {
-        if (g_ov.rawState != kRawNotStolen)
+
+    // 注意：这里**永远不调用 RIDEV_REMOVE**。RIDEV_REMOVE 是进程级摘除，会连带
+    // 拆掉游戏自己的 Raw 注册（相机失效直到重启，2026-11-01 实机铁律）。没有
+    // 还原表时就把 mouse 条目交还给游戏窗口，而不是“删掉我们自己那条”。
+    RAWINPUTDEVICE liveMouse{};
+    const MouseQuery live = QueryLiveMouseEntry(&liveMouse);
+    const bool hasLiveMouse = (live == MouseQuery::Found);
+    const bool oursLive = hasLiveMouse && liveMouse.hwndTarget == g_ov.hwnd;
+    if (live == MouseQuery::Error) {
+        Log("[ov] WARNING: raw input query failed - restoring by saved state without live verification");
+    }
+
+    if (g_ov.rawState == kRawStolenWithGameEntry && !g_ov.rawList.empty()) {
+        if (hasLiveMouse && !oursLive) {
+            // 游戏/其他模组已经重新注册了自己的 mouse 条目——不要拿旧快照覆盖它。
             Log("[ov] raw mouse: registration was replaced by the game - nothing to restore");
+            g_ov.rawList.clear();
+            g_ov.rawState = kRawNotStolen;
+            return;
+        }
+        // rawList 现在只存被替换的那一条 mouse 注册（保留完整原条目：hwndTarget /
+        // dwFlags 原样恢复）。老版本可能存多条，这里按 usage 找 mouse 那条。
+        const RAWINPUTDEVICE* savedMouse = nullptr;
+        for (const RAWINPUTDEVICE& d : g_ov.rawList) {
+            if (d.usUsagePage == 0x01 && d.usUsage == 0x02) { savedMouse = &d; break; }
+        }
+        RAWINPUTDEVICE restore = savedMouse ? *savedMouse : RAWINPUTDEVICE{ 0x01, 0x02, 0, g_ov.gw->hwnd };
+        if (!RegisterRawInputDevices(&restore, 1, sizeof(RAWINPUTDEVICE))) {
+            Log("[ov] ERROR: raw mouse restore failed err=%lu (game camera may stay frozen)", GetLastError());
+            return;   // keep state/list：下次关闭还能再试
+        }
+        Log("[ov] raw mouse registration restored to game (target=%p flags=0x%X)",
+            (void*)restore.hwndTarget, restore.dwFlags);
         g_ov.rawList.clear();
         g_ov.rawState = kRawNotStolen;
         return;
     }
-    if (g_ov.rawState == kRawStolenWithGameEntry) {
-        if (g_ov.rawList.empty()) {
-            // Cannot happen with the steal code above, but never fall through to
-            // RIDEV_REMOVE: removing would kill the game's mouse registration.
-            Log("[ov] ERROR: restore list empty in stolen state - leaving registrations untouched");
-            return;
+
+    if (!hasLiveMouse || oursLive) {
+        // 本来就没有游戏 mouse 条目（或我们的 sink 还在）：把 mouse 条目交给游戏窗口。
+        // 这既恢复了游戏镜头，也不会像 RIDEV_REMOVE 那样拆掉其他模组的注册。
+        RAWINPUTDEVICE handback{ 0x01, 0x02, 0, g_ov.gw ? g_ov.gw->hwnd : nullptr };
+        if (handback.hwndTarget && RegisterRawInputDevices(&handback, 1, sizeof(RAWINPUTDEVICE))) {
+            Log("[ov] raw mouse handed back to the game window (no saved entry to restore)");
+        } else {
+            Log("[ov] ERROR: raw mouse handback failed err=%lu", GetLastError());
         }
-        if (!RegisterRawInputDevices(g_ov.rawList.data(), (UINT)g_ov.rawList.size(), sizeof(RAWINPUTDEVICE))) {
-            // H1: report as an error and keep state/list so a later attempt can
-            // still restore; a silent WARNING would hide a dead camera.
-            Log("[ov] ERROR: raw input restore failed err=%lu (game camera may stay frozen)",
-                GetLastError());
-            return;
-        }
-        Log("[ov] raw input registrations restored to game");
-        g_ov.rawList.clear();
-        g_ov.rawState = kRawNotStolen;
-        return;
+    } else {
+        Log("[ov] raw mouse: registration was replaced by the game - nothing to restore");
     }
-    if (g_ov.rawState == kRawStolenOnlyOurs) {
-        // Nothing existed before us, so removing our sinks returns the process to
-        // that exact state. Safe ONLY because RawMouseIsOurs() above confirmed
-        // the live entries are still the ones we registered.
-        RAWINPUTDEVICE rm[2]{};
-        rm[0].usUsagePage = 0x01;
-        rm[0].usUsage = 0x02;
-        rm[0].dwFlags = RIDEV_REMOVE;
-        rm[0].hwndTarget = nullptr;
-        rm[1] = rm[0];
-        rm[1].usUsage = 0x06;   // 键盘 sink 也是我们加的，一起摘掉
-        if (!RegisterRawInputDevices(rm, 2, sizeof(RAWINPUTDEVICE))) {
-            Log("[ov] ERROR: raw sink removal failed err=%lu", GetLastError());
-            return;
-        }
-        Log("[ov] raw input sinks removed (no game entry existed before the steal)");
-        g_ov.rawState = kRawNotStolen;
-        return;
-    }
-    // kRawNotStolen but our hwnd owns the entry: the state was lost (e.g. DLL
-    // hot-reloaded mid-session). Leave it alone - see the RIDEV_REMOVE warning.
-    Log("[ov] raw mouse: ours is live without a saved state - leaving it untouched");
+    g_ov.rawList.clear();
+    g_ov.rawState = kRawNotStolen;
 }
 
 // True while the process-wide mouse raw-input entry still points at our
@@ -328,22 +341,12 @@ void RestoreGameRawInput() {
 // make close-time restore re-register OUR registration instead of the game's
 // (camera dead until restart, the exact failure the save/restore exists for).
 bool RawMouseIsOurs() {
-    // The NULL-buffer count query returns FALSE even when it fills n (probed
-    // 2026-11-01): ignore the return and trust n, mirroring StealGameRawInput.
-    UINT n = 0;
-    GetRegisteredRawInputDevices(nullptr, &n, sizeof(RAWINPUTDEVICE));
-    std::vector<RAWINPUTDEVICE> list(n);
-    UINT got = n;
-    if (n > 0 && !GetRegisteredRawInputDevices(list.data(), &got, sizeof(RAWINPUTDEVICE))) return false;
-    // 判据只能用 hwndTarget：实机 2026-11-05 22:15 证明 GetRegisteredRawInputDevices
-    // 回报的 dwFlags 并不总是带 RIDEV_INPUTSINK（我们注册了 sink，但查询结果里读不到），
-    // 于是"指针归属"被判成 false → 4Hz 看门狗反复重抢 → 还原表被写成 only-ours
-    // → 关菜单后游戏的鼠标注册表永久丢失。hwndTarget 是唯一可靠的归属证据。
-    for (const RAWINPUTDEVICE& d : list) {
-        if (d.usUsagePage == 0x01 && d.usUsage == 0x02)
-            return d.hwndTarget == g_ov.hwnd;
-    }
-    return false;   // no mouse entry at all - ours is gone, steal again
+    RAWINPUTDEVICE mouse{};
+    const MouseQuery query = QueryLiveMouseEntry(&mouse);
+    // 查询失败时返回 true（fail-closed）：宁可这一拍不重抢，也不能在状态不明时
+    // 清掉还原表或重新保存一份错误的注册快照。
+    if (query == MouseQuery::Error) return true;
+    return query == MouseQuery::Found && mouse.hwndTarget == g_ov.hwnd;
 }
 
 // M10: lives outside the anonymous namespace so the test hook in pbzfm.cpp
@@ -416,7 +419,7 @@ static void CaptureGameScreen() {
         return;
     }
 
-    std::wstring dir = ModRoot() + L"\\Screenshots";
+    std::wstring dir = UserStateDir() + L"\\Screenshots";
     CreateDirectoryW(dir.c_str(), nullptr);
     SYSTEMTIME st{};
     GetLocalTime(&st);
@@ -497,11 +500,14 @@ bool CreateOverlayWindow() {
 #ifndef WDA_EXCLUDEFROMCAPTURE
 #define WDA_EXCLUDEFROMCAPTURE 0x00000011
 #endif
-    if (SetWindowDisplayAffinity(g_ov.hwnd, WDA_EXCLUDEFROMCAPTURE))
+    if (getenv("PBZFM_NO_CAPTURE_EXCLUSION")) {
+        Log("[ov] capture exclusion DISABLED via PBZFM_NO_CAPTURE_EXCLUSION (host visual regression only)");
+    } else if (SetWindowDisplayAffinity(g_ov.hwnd, WDA_EXCLUDEFROMCAPTURE)) {
         Log("[ov] overlay excluded from capture (WDA_EXCLUDEFROMCAPTURE)");
-    else
+    } else {
         Log("[ov] WARNING: SetWindowDisplayAffinity failed err=%lu - the menu will show up in recordings",
             GetLastError());
+    }
     return true;
 }
 
@@ -691,6 +697,124 @@ VSOut main(uint vid : SV_VertexID) {
     return SUCCEEDED(hr);
 }
 
+// ---- fonts (v0.7.0) ---------------------------------------------------------
+// Base font: the user's pick (cfg.fontFile, a stem from <ModRoot>\fonts or
+// <UserStateDir>\fonts) wins, then the system CJK chain. The complementary
+// script and the FontAwesome icon font (assets/fonts/fa-solid-900.ttf, see
+// FONT-AWESOME-LICENSE.txt) are merged into the same atlas; ImGui 1.92 loads
+// glyphs on demand, so language / font switches need no range tables.
+
+ImFont* AddFontFileW(const std::wstring& path, float size, const ImFontConfig* cfg) {
+    // Read through _wfopen: mod paths can contain non-ASCII (Chinese game
+    // installs), which fopen's ANSI codepage would mangle.
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, path.c_str(), L"rb") != 0 || !f) return nullptr;
+    fseek(f, 0, SEEK_END);
+    long n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (n <= 0) { fclose(f); return nullptr; }
+    void* data = malloc((size_t)n);   // ownership passes to the atlas
+    if (fread(data, 1, (size_t)n, f) != (size_t)n) { fclose(f); free(data); return nullptr; }
+    fclose(f);
+    return ImGui::GetIO().Fonts->AddFontFromMemoryTTF(data, n, size, cfg);
+}
+
+std::wstring FontPathWide(const char* utf8) {
+    int n = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, nullptr, 0);
+    std::wstring w(n > 0 ? n - 1 : 0, 0);
+    if (n > 1) MultiByteToWideChar(CP_UTF8, 0, utf8, -1, w.data(), n);
+    return w;
+}
+
+ImFont* TryUserFont(const char* stemUtf8, float size) {
+    if (!stemUtf8 || !*stemUtf8) return nullptr;
+    const std::wstring stem = FontPathWide(stemUtf8);
+    const std::wstring dirs[2] = { ModRoot() + L"\\fonts", UserStateDir() + L"\\fonts" };
+    for (const std::wstring& dir : dirs) {
+        for (const wchar_t* ext : { L".ttf", L".otf" }) {
+            if (ImFont* f = AddFontFileW(dir + L"\\" + stem + ext, size, nullptr)) return f;
+        }
+    }
+    return nullptr;
+}
+
+// (Re)builds the font sources. Returns false only when nothing could be
+// loaded (the caller then falls back to the ImGui default font).
+bool AddFontSet(float baseSize) {
+    ImGuiIO& io = ImGui::GetIO();
+    static const char* const kYahei = "C:/Windows/Fonts/msyh.ttc";
+    static const char* const kMalgun = "C:/Windows/Fonts/malgun.ttf";
+    static const char* const kFallback = "C:/Windows/Fonts/segoeui.ttf";
+    static const char* const kYaheiBold = "C:/Windows/Fonts/msyhbd.ttc";
+    static const char* const kMalgunBold = "C:/Windows/Fonts/malgunbd.ttf";
+    const bool koreanUi = g_ov.cfg && g_ov.cfg->language == "ko-KR";
+    const char* primary = koreanUi ? kMalgun : kYahei;
+    const char* primaryBold = koreanUi ? kMalgunBold : kYaheiBold;
+    const char* other = koreanUi ? kYahei : kMalgun;   // merged for the other script
+
+    ImFont* base = nullptr;
+    std::string baseName;
+    if (g_ov.cfg && !g_ov.cfg->fontFile.empty()) {
+        if ((base = TryUserFont(g_ov.cfg->fontFile.c_str(), baseSize))) baseName = g_ov.cfg->fontFile;
+        else Log("[ov] user font '%s' not found in fonts dirs - using the system chain",
+                 g_ov.cfg->fontFile.c_str());
+    }
+    if (!base) {
+        const char* chain[] = { primary, primaryBold, other, kFallback };
+        for (const char* cand : chain) {
+            if ((base = AddFontFileW(FontPathWide(cand), baseSize, nullptr))) {
+                baseName = cand;
+                break;
+            }
+        }
+    }
+    if (!base) return false;
+    Log("[ov] font loaded: %s (%.0fpx)", baseName.c_str(), baseSize);
+
+    // Merge glyphs the base font cannot cover.
+    const bool baseIsYahei = baseName == kYahei || baseName == kYaheiBold || baseName == kFallback;
+    const bool baseIsUserFont = g_ov.cfg && baseName == g_ov.cfg->fontFile;
+    ImFontConfig merge;
+    merge.MergeMode = true;
+    const char* mergeFont = baseIsYahei ? kMalgun : kYahei;
+    if (AddFontFileW(FontPathWide(mergeFont), baseSize, &merge)) {
+        Log("[ov] font merged: %s (runtime language switch keeps glyphs)", mergeFont);
+    }
+    if (baseIsUserFont) {
+        // A user font can be anything: merge BOTH CJK scripts so every UI
+        // language still renders while the custom font covers Latin.
+        ImFontConfig merge2;
+        merge2.MergeMode = true;
+        const char* second = baseIsYahei ? kYahei : kMalgun;
+        if (AddFontFileW(FontPathWide(second), baseSize, &merge2)) {
+            Log("[ov] font merged: %s (user-font CJK fallback)", second);
+        }
+    }
+    // Icon glyphs (xmark / check / keyboard / ...).
+    if (AddFontFileW(RootFile(L"fonts\\fa-solid-900.ttf"), baseSize, &merge)) {
+        Log("[ov] icon font merged: fa-solid-900.ttf");
+    } else {
+        Log("[ov] WARNING: icon font not found (fonts\\fa-solid-900.ttf) - icons render as '?'");
+    }
+    return true;
+}
+
+void ReloadFonts() {
+    if (!g_ov.imguiReady) return;
+    ImGuiIO& io = ImGui::GetIO();
+    io.Fonts->Clear();
+    const float size = g_ov.cfg ? std::clamp(g_ov.cfg->fontSize, 14.0f, 26.0f) : 18.0f;
+    if (!AddFontSet(size)) {
+        io.Fonts->AddFontDefault();
+        Log("[ov] font reload fell back to the ImGui default font");
+    }
+    // The dx11 backend picks up the new atlas on the next NewFrame; drop the
+    // cached device objects so no stale SRV survives the swap.
+    ImGui_ImplDX11_InvalidateDeviceObjects();
+    ImGui_ImplDX11_CreateDeviceObjects();
+    Log("[ov] fonts reloaded (size=%.0f)", size);
+}
+
 bool InitImGui() {
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
@@ -704,37 +828,7 @@ bool InitImGui() {
     // the STARTUP language, then MERGE the other script's font into the same
     // atlas: ImGui 1.92 loads glyphs on demand (RendererHasTextures), so a live
     // language switch needs neither an atlas rebuild nor a new texture.
-    static const char* const kYahei = "C:/Windows/Fonts/msyh.ttc";
-    static const char* const kMalgun = "C:/Windows/Fonts/malgun.ttf";
-    static const char* const kFallback = "C:/Windows/Fonts/segoeui.ttf";
-    static const char* const kYaheiBold = "C:/Windows/Fonts/msyhbd.ttc";
-    static const char* const kMalgunBold = "C:/Windows/Fonts/malgunbd.ttf";
-    const bool koreanUi = g_ov.cfg && g_ov.cfg->language == "ko-KR";
-    const char* primary = koreanUi ? kMalgun : kYahei;
-    const char* primaryBold = koreanUi ? kMalgunBold : kYaheiBold;
-    const char* other = koreanUi ? kYahei : kMalgun;   // merged for the other script
-    const char* base = nullptr;
-    if (io.Fonts->AddFontFromFileTTF(primary, 18.0f)) base = primary;
-    else if (io.Fonts->AddFontFromFileTTF(primaryBold, 18.0f)) base = primaryBold;
-    else if (io.Fonts->AddFontFromFileTTF(other, 18.0f)) base = other;
-    else if (io.Fonts->AddFontFromFileTTF(kFallback, 18.0f)) base = kFallback;
-    if (base) {
-        Log("[ov] font loaded: %s", base);
-        // Merge the complementary script (skip when the base already is that
-        // script, otherwise the atlas would hold the same font twice).
-        const char* mergeFont = nullptr;
-        if (strcmp(base, kYahei) == 0 || strcmp(base, kYaheiBold) == 0 ||
-            strcmp(base, kFallback) == 0) {
-            mergeFont = kMalgun;   // Hangul for a ko-KR switch
-        } else {
-            mergeFont = kYahei;    // kana/CJK ideographs for a zh-CN/ja-JP switch
-        }
-        ImFontConfig merge;
-        merge.MergeMode = true;   // same atlas: every script is one texture
-        if (io.Fonts->AddFontFromFileTTF(mergeFont, 18.0f, &merge)) {
-            Log("[ov] font merged: %s (runtime language switch keeps glyphs)", mergeFont);
-        }
-    } else {
+    if (!AddFontSet(g_ov.cfg ? g_ov.cfg->fontSize : 18.0f)) {
         io.Fonts->AddFontDefault();
         Log("[ov] WARNING: no system font found, falling back to ImGui default (CJK will show boxes)");
     }
@@ -827,20 +921,21 @@ void RenderFrame() {
     // without an activation edge (Steam Input does this at any time).
     bool gameFg = g_ov.gw->hwnd && GetForegroundWindow() == g_ov.gw->hwnd;
     if (gameFg && !g_ov.gameWasFg) {
-        // LL 钩子链插队与解除裁剪只在 OS 模式有意义；引擎模式两者都不存在。
-        if (!EnginePortActive()) {
+        // LL 钩子链插队、解除裁剪和 Raw Input 重抢都只属于 OS 钩子路径。
+        // 引擎模式按 contract 不碰 Raw Input（见 engine_port.h）：冻结全部由引擎后端负责。
+        if (EnginePortActive()) {
+            Log("[ov] game regained foreground (engine mode)");
+        } else {
             InputRehook();
             g_ov.gw->UnclipCursor();
+            bool restolen = !RawMouseIsOurs();
+            if (restolen) StealGameRawInput();
+            Log("[ov] game regained foreground - %sraw re-steal + rehook + unclip",
+                restolen ? "" : "no ");
         }
-        // Raw Input 改指向两种模式都要重抢：游戏重新激活时会重注册，
-        // 断掉后相机/动作才不会被 Raw 输入绕过（进程级，不影响系统热键）。
-        bool restolen = !RawMouseIsOurs();
-        if (restolen) StealGameRawInput();
-        Log("[ov] game regained foreground - %sraw re-steal%s", restolen ? "" : "no ",
-            EnginePortActive() ? " (engine mode)" : " + rehook + unclip");
     }
     g_ov.gameWasFg = gameFg;
-    if (now.QuadPart >= g_ov.rawWatchNext.QuadPart) {
+    if (!EnginePortActive() && now.QuadPart >= g_ov.rawWatchNext.QuadPart) {
         g_ov.rawWatchNext.QuadPart = now.QuadPart + g_ov.qpcFreq.QuadPart / 4;
         if (!RawMouseIsOurs()) StealGameRawInput();
     }
@@ -908,86 +1003,52 @@ void RenderFrame() {
         g_ov.diagNext.QuadPart = now.QuadPart + g_ov.qpcFreq.QuadPart;
         POINT rp{};
         GetCursorPos(&rp);
-        Log("[ov] diag: hookMoves=%d imgui=(%.0f,%.0f) real=(%ld,%ld) present<=%.1fms",
+        Log("[ov] diag: hookMoves=%d imgui=(%.0f,%.0f) real=(%ld,%ld) present<=%.1fms openT=%.2f",
             g_hookMoves.exchange(0, std::memory_order_relaxed),
-            io.MousePos.x, io.MousePos.y, rp.x, rp.y, g_ov.presentMaxMs);
+            io.MousePos.x, io.MousePos.y, rp.x, rp.y, g_ov.presentMaxMs, g_ov.ui.openT);
         g_ov.presentMaxMs = 0.0f;
     }
     io.DisplaySize = ImVec2((float)g_ov.w, (float)g_ov.h);
     io.DisplayFramebufferScale = ImVec2(1, 1);
     io.DeltaTime = dt;
+    // v0.7.0: panel fade-in (DrawMenu reads MenuUi::openT).
+    if (g_ov.ui.openT < 1.0f) g_ov.ui.openT = std::min(1.0f, g_ov.ui.openT + dt / 0.12f);
 
-    // Key capture result -> dispatch by target (framework toggle or schema key).
+    // Key capture result -> stash into MenuUi. The capture modal (DrawMenu)
+    // shows the captured key, checks conflicts and only applies it on the
+    // user's confirmation; ApplyCapture runs under the frame's registry lock.
     UINT captured = g_capturedVk.exchange(0, std::memory_order_acq_rel);
     if (captured) {
-        // H3: the result is written straight into a SchemaItem; hold the registry
-        // lock so ConfigAdd*/Get*/Set* from mod threads cannot race the write.
-        std::lock_guard<std::recursive_mutex> lock(RegistryMutex());
-        int kind = g_captureKind.load(std::memory_order_relaxed);
-        if (kind == CAP_SCHEMA_KEY) {
-            ConfigDef* c = (ConfigDef*)g_capCfg;
-            SchemaItem* it = (SchemaItem*)g_capItem;
-            if (c && it) {
-                it->ival = captured;
-                c->dirty = true;
-                SchemaSaveConfigNow(c);
-                c->FireChange(it->key.c_str());
-                Log("[ov] schema key captured: %s = %s", it->key.c_str(), Config::VkName(captured));
-            }
-            g_capCfg = nullptr;
-            g_capItem = nullptr;
-        } else if (kind == CAP_SCHEMA_KEYCOMBO) {
-            ConfigDef* c = (ConfigDef*)g_capCfg;
-            SchemaItem* it = (SchemaItem*)g_capItem;
-            if (c && it) {
-                unsigned mods = g_capturedMods.load(std::memory_order_acquire) & 0xFu;
-                it->ival = (long long)((captured & 0xFFu) | (mods << 8));
-                c->dirty = true;
-                SchemaSaveConfigNow(c);
-                c->FireChange(it->key.c_str());
-                Log("[ov] schema key combo captured: %s = %s", it->key.c_str(),
-                    Config::KeyModsToString(captured, mods).c_str());
-            }
-            g_capCfg = nullptr;
-            g_capItem = nullptr;
-        } else if (kind == CAP_PASSTHROUGH) {
-            // Screenshot-tool passthrough chord captured in the settings page:
-            // replace the slot (or append), persist, and hand the new list to
-            // the hook immediately - no restart needed.
-            unsigned mods = g_capturedMods.load(std::memory_order_acquire) & 0xFu;
-            HotkeyChord c{};
-            c.vk = captured;
-            c.ctrl = (mods & 0x1u) != 0;
-            c.shift = (mods & 0x2u) != 0;
-            c.alt = (mods & 0x4u) != 0;
-            c.win = (mods & 0x8u) != 0;
-            auto& keys = g_ov.cfg->passthroughKeys;
-            int slot = g_captureIndex.load(std::memory_order_relaxed);
-            if (slot >= 0 && slot < (int)keys.size()) {
-                keys[slot] = c;
-            } else if ((int)keys.size() < 8) {
-                keys.push_back(c);
-            }
-            g_ov.cfg->Save(g_ov.iniPath);
-            InputSetPassthrough(keys, g_ov.cfg->passthroughReplay);
-            g_ov.ui.saveFlash = 2.0f;
-            Log("[ov] passthrough chord captured: %s (slot=%d)", Config::ChordToString(c).c_str(), slot);
+        if (g_ov.ui.captureWaiting) {
+            g_ov.ui.captureWaiting = false;
+            g_ov.ui.captureResult = true;
+            g_ov.ui.captureVk = captured;
+            g_ov.ui.captureMods = g_capturedMods.load(std::memory_order_acquire) & 0xFu;
+            Log("[ov] key captured: %s (awaiting confirmation)", Config::VkName(captured));
         } else {
-            g_ov.cfg->toggleVk = captured;
-            g_toggleVk.store(captured, std::memory_order_relaxed);
-            g_ov.cfg->Save(g_ov.iniPath);
-            Log("[ov] toggle key captured: %s (config saved)", Config::VkName(captured));
+            // Nobody is waiting (the modal was dismissed while the hook was
+            // collecting): drop the result and stop swallowing keys.
+            g_capCfg = nullptr;
+            g_capItem = nullptr;
+            Log("[ov] dropped stale capture result (%s)", Config::VkName(captured));
         }
+        g_captureMode.store(0, std::memory_order_relaxed);
         g_captureKind.store(CAP_NONE, std::memory_order_relaxed);
+    }
+
+    // v0.7.0: font settings changed -> rebuild the atlas here, before the next
+    // frame (DrawMenu requests it; never rebuild mid-frame).
+    if (g_ov.ui.requestFontReload) {
+        g_ov.ui.requestFontReload = false;
+        ReloadFonts();
     }
 
     TexturesProcessPending();   // v2 texture uploads + dispose reaping
     ImGui_ImplDX11_NewFrame();
     ImGui::NewFrame();
 
-    if (ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
-        g_closeRequest.store(true, std::memory_order_release);
-    }
+    // Esc handling moved into DrawMenu: with a popup open (capture modal,
+    // combo list) Esc must close that popup, not the whole panel.
     DrawMenu(*g_ov.cfg, *g_ov.i18n, g_ov.ui, dt);
     if (g_ov.ui.requestSave) {
         g_ov.ui.requestSave = false;
@@ -1031,6 +1092,41 @@ void RenderFrame() {
 
     LARGE_INTEGER p0{}, p1{};
     QueryPerformanceCounter(&p0);
+    // PBZFM_PROBE_ALPHA=1: read back a few surface pixels (host visual regression
+    // only) - logs straight RGBA straight after the premul pass.
+    static bool probe = getenv("PBZFM_PROBE_ALPHA") != nullptr;
+    static int probeRuns = 0;
+    static ComPtr<ID3D11Texture2D> probeStaging;
+    if (probe && probeRuns < 5 && g_ov.visible && g_ov.dev && g_ov.ctx) {
+        ++probeRuns;
+        ComPtr<ID3D11Texture2D> backTex;
+        if (SUCCEEDED(g_ov.sc->GetBuffer(0, IID_PPV_ARGS(backTex.GetAddressOf())))) {
+            D3D11_TEXTURE2D_DESC td{};
+            backTex->GetDesc(&td);
+            td.Usage = D3D11_USAGE_STAGING;
+            td.BindFlags = 0;
+            td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+            td.MiscFlags = 0;
+            // Flip-model GetBuffer(0) is stable, so one staging copy is reused.
+            if (!probeStaging && FAILED(g_ov.dev->CreateTexture2D(&td, nullptr, probeStaging.GetAddressOf())))
+                probeStaging.Reset();
+            if (probeStaging) {
+                g_ov.ctx->CopyResource(probeStaging.Get(), backTex.Get());
+                D3D11_MAPPED_SUBRESOURCE m{};
+                if (SUCCEEDED(g_ov.ctx->Map(probeStaging.Get(), 0, D3D11_MAP_READ, 0, &m))) {
+                    auto px = [&](int x, int y) {
+                        const unsigned* p = (const unsigned*)((const unsigned char*)m.pData + (size_t)y * m.RowPitch + (size_t)x * 4);
+                        unsigned v = *p;
+                        Log("[ov] probe px(%d,%d) = BGRA(0x%08X)", x, y, v);
+                    };
+                    px(400, 63);    // title bar
+                    px(300, 400);   // sidebar
+                    px(500, 350);   // content
+                    g_ov.ctx->Unmap(probeStaging.Get(), 0);
+                }
+            }
+        }
+    }
     HRESULT hrPresent = g_ov.sc->Present(1, 0);
     HRESULT hrCommit = SUCCEEDED(hrPresent) ? g_ov.ddev->Commit() : hrPresent;
     QueryPerformanceCounter(&p1);
@@ -1069,15 +1165,10 @@ void SetVisible(bool v) {
         ShowWindow(g_ov.hwnd, SW_SHOWNA);
         if (EnginePortActive()) {
             // 方案 C：引擎后端负责冻结 look/move 和显示光标（真正的引擎调用
-            // 在游戏线程执行）。不碰 ShowCursor 计数、不解除游戏的 ClipCursor。
-            //
-            // 但 Raw Input 改指向仍然要做：它是**进程级**的，不影响系统输入流
-            // （录屏/截图热键照常），却能挡住绕过 PlayerController 直接读 Raw 的
-            // 输入 —— PBZPhotoMode 的镜头/动作就是这条路径，只靠引擎冻结挡不住
-            // （实机 2026-11-05：N 卡浮层抢焦点回来后左键漏给了 PhotoMode）。
+            // 在游戏线程执行）。本模式按 engine_port.h 的 contract 不碰 Raw Input、
+            // 不动 ShowCursor 计数、不解除游戏的 ClipCursor。
             EnginePortSetMenuOpen(true);
             g_ov.cursorHiddenByUs = false;
-            StealGameRawInput();
             ImGui::GetIO().MouseDrawCursor = false;   // 系统光标由引擎显示，不画第二个
             // 没有钩子就没有"第一次移动"事件：先按当前光标位置播种一次，
             // 否则 ImGui 的 MousePos 会停在 -FLT_MAX，菜单要等鼠标动一下才能点。
@@ -1110,6 +1201,14 @@ void SetVisible(bool v) {
         InputClearPendingMoves();
         InputResetDropStats();
         g_ov.mousePosValid = false;
+        // v0.7.0: the panel fades in on every open; a fresh session also starts
+        // with a clean toast queue and no stale capture modal.
+        g_ov.ui.openT = 0.0f;
+        g_ov.ui.toasts.clear();
+        g_ov.ui.captureWaiting = false;
+        g_ov.ui.captureResult = false;
+        g_ov.ui.captureCfg = nullptr;
+        g_ov.ui.captureItem = nullptr;
         // Seed the edge detector so the first frame after open does not count
         // as a "game regained foreground" transition.
         g_ov.gameWasFg = g_ov.gw->hwnd && GetForegroundWindow() == g_ov.gw->hwnd;
@@ -1126,18 +1225,24 @@ void SetVisible(bool v) {
         g_capturedMods.store(0, std::memory_order_release);
         g_capCfg = nullptr;
         g_capItem = nullptr;
+        g_ov.ui.captureWaiting = false;
+        g_ov.ui.captureResult = false;
+        g_ov.ui.captureCfg = nullptr;
+        g_ov.ui.captureItem = nullptr;
+        g_ov.ui.toasts.clear();
 
-        ShowWindow(g_ov.hwnd, SW_HIDE);
         ImGui::GetIO().MouseDrawCursor = false;
         if (EnginePortActive()) {
-            // 方案 C：引擎线程解冻并恢复光标；Raw Input 注册表必须还原成游戏原来的样子。
+            // 方案 C：只让引擎线程解冻/恢复光标。Raw Input 按 contract 完全不动，
+            // 关闭菜单后游戏的鼠标注册保持原样，不存在“还原表丢失→相机死”的路径。
             EnginePortSetMenuOpen(false);
             g_ov.cursorHiddenByUs = false;
-            RestoreGameRawInput();
         } else {
+            // OS 模式：先还原 Raw Input（趁覆盖窗还在），再隐藏覆盖窗。
             RestoreGameRawInput();
             ShowCursor(TRUE);   // our queue: back to 0 (visible), exact undo of the open drain
         }
+        ShowWindow(g_ov.hwnd, SW_HIDE);
         // L2: a key/button held while the menu is toggled off never produces a
         // queue event (the hook passes it to the game once closed), so ImGui
         // would keep it "down" until the next reset. Clear both here so a

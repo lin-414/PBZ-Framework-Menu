@@ -75,6 +75,19 @@ bool Config::Load(const std::wstring& path) {
             if (k == "ui_scale") uiScale = (float)_wtof(val.c_str());
             else if (k == "ui_opacity") uiOpacity = (float)_wtof(val.c_str());
             else if (k == "theme") theme = WideToUtf8(val);
+            else if (k == "font_file") fontFile = WideToUtf8(val);
+            else if (k == "font_size") fontSize = (float)_wtof(val.c_str());
+            // panel_* are fractions of the game window's client area (0.7.0);
+            // legacy 0.7.0-rc files hold absolute pixels - the menu adopts
+            // those once (value > 2.0) and re-persists fractions.
+            else if (k == "panel_x") panelX = (float)_wtof(val.c_str());
+            else if (k == "panel_y") panelY = (float)_wtof(val.c_str());
+            else if (k == "panel_w") panelW = (float)_wtof(val.c_str());
+            else if (k == "panel_h") panelH = (float)_wtof(val.c_str());
+        } else if (section == L"session") {
+            if (k == "last_section") lastSection = WideToUtf8(val);
+            else if (k == "last_page") lastPage = _wtoi(val.c_str());
+            else if (k == "last_settings") lastSettings = (val == L"1" || _wcsicmp(val.c_str(), L"true") == 0);
         } else if (section == L"demo") {
             if (k == "fov") fov = (float)_wtof(val.c_str());
             else if (k == "freeze") freeze = (val == L"1" || _wcsicmp(val.c_str(), L"true") == 0);
@@ -84,7 +97,15 @@ bool Config::Load(const std::wstring& path) {
     }
     uiScale = std::clamp(uiScale, kUiScaleMin, kUiScaleMax);
     uiOpacity = std::clamp(uiOpacity, 0.4f, 1.0f);
+    fontSize = std::clamp(fontSize, 14.0f, 26.0f);
     quality = std::clamp(quality, 0, 3);
+    // 0.7.0: a half-written panel rect (any part missing/sentinel) is treated
+    // as "never adjusted" wholesale, and a stray negative page index is dropped.
+    if (panelW <= 0.0f || panelH <= 0.0f || panelX < 0.0f || panelY < 0.0f) {
+        panelX = panelY = -1.0f;
+        panelW = panelH = 0.0f;
+    }
+    if (lastPage < 0) lastPage = 0;
     return true;
 }
 
@@ -112,6 +133,23 @@ bool Config::Save(const std::wstring& path) const {
     snprintf(buf, sizeof(buf), "ui_scale = %.2f\nui_opacity = %.2f\n", uiScale, uiOpacity);
     out += buf;
     out += "theme = " + theme + "\n";
+    // v0.7.0: font_file is the stem of a .ttf/.otf in <ModRoot>\fonts or
+    // Documents\PBZ\PBZFM\fonts ("" = system default); font_size is its base
+    // size in px. The panel rect is stored as fractions of the game window's
+    // client area and only once the panel was actually moved/resized.
+    out += "font_file = " + fontFile + "\n";
+    snprintf(buf, sizeof(buf), "font_size = %.0f\n", fontSize);
+    out += buf;
+    if (panelW > 0.0f && panelH > 0.0f && panelX >= 0.0f && panelY >= 0.0f) {
+        snprintf(buf, sizeof(buf), "panel_x = %.4f\npanel_y = %.4f\npanel_w = %.4f\npanel_h = %.4f\n",
+                 panelX, panelY, panelW, panelH);
+        out += buf;
+    }
+    out += "\n[session]\n";
+    out += "last_section = " + lastSection + "\n";
+    snprintf(buf, sizeof(buf), "last_page = %d\nlast_settings = %s\n",
+             lastPage, lastSettings ? "true" : "false");
+    out += buf;
     out += "\n[demo]\n";
     snprintf(buf, sizeof(buf), "fov = %.1f\nfreeze = %s\nquality = %d\ndemo_clicks = %ld\n",
              fov, freeze ? "true" : "false", quality, clicks);

@@ -65,6 +65,10 @@ if ($IniInputMode -ne "") {
 }
 Copy-Item "$repo/assets/languages/*.json" "$stage/PBZFM/languages/"
 Copy-Item "$repo/assets/README.txt" "$stage/PBZFM/"
+# v0.7.0: the icon font (FontAwesome, see THIRD_PARTY_NOTICES.md) ships in
+# fonts\ - without it the title-bar close button and toasts render as '?'.
+New-Item -ItemType Directory -Force "$stage/PBZFM/fonts" | Out-Null
+Copy-Item "$repo/assets/fonts/*" "$stage/PBZFM/fonts/"
 Copy-Item "$repo/sdk/pbzfm.h" "$stage/PBZFM/sdk/"
 foreach ($f in $ExtraFiles) {
     $src = if ([System.IO.Path]::IsPathRooted($f)) { $f } else { Join-Path $repo $f }

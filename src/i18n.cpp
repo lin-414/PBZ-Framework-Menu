@@ -38,11 +38,21 @@ R"json({
   "save": "保存配置",
   "close_menu": "关闭菜单 (Esc)",
   "saved": "已保存到 PBZFM.ini",
-  "search": "搜索",
-  "search_hint": "输入以筛选模组…",
   "theme": "主题",
   "theme_builtin": "玄墨鎏金",
-  "select_hint": "在左侧选择一个分类"
+  "select_hint": "在左侧选择一个分类",
+  "footer_hints": "Esc 关闭 · Ctrl+S 保存",
+  "no_pages": "该分类没有页面",
+  "toast_captured": "已捕获 ",
+  "capture_waiting": "按下新按键…",
+  "capture_result": "新按键:",
+  "capture_conflict": "与现有绑定冲突: ",
+  "capture_save": "保存",
+  "capture_cancel": "取消",
+  "font": "字体",
+  "font_system": "系统默认",
+  "font_size": "字号",
+  "font_dir_hint": "把 .ttf/.otf 放入 游戏目录\\fonts 或 Documents\\PBZ\\PBZFM\\fonts"
 })json";
 
 static const char* kJsonEn =
@@ -78,11 +88,21 @@ R"json({
   "save": "Save settings",
   "close_menu": "Close menu (Esc)",
   "saved": "Saved to PBZFM.ini",
-  "search": "Search",
-  "search_hint": "Type to filter mods...",
   "theme": "Theme",
   "theme_builtin": "Ink & Gold",
-  "select_hint": "Pick a category on the left"
+  "select_hint": "Pick a category on the left",
+  "footer_hints": "Esc Close · Ctrl+S Save",
+  "no_pages": "No pages in this section",
+  "toast_captured": "Captured ",
+  "capture_waiting": "Press a new key…",
+  "capture_result": "New key:",
+  "capture_conflict": "Conflicts with: ",
+  "capture_save": "Save",
+  "capture_cancel": "Cancel",
+  "font": "Font",
+  "font_system": "System default",
+  "font_size": "Font size",
+  "font_dir_hint": "Drop .ttf/.otf files into the game's fonts folder or Documents\\PBZ\\PBZFM\\fonts"
 })json";
 
 static const char* kJsonJp =
@@ -118,11 +138,21 @@ R"json({
   "save": "設定を保存",
   "close_menu": "メニューを閉じる (Esc)",
   "saved": "PBZFM.ini に保存しました",
-  "search": "検索",
-  "search_hint": "入力してモッドを絞り込む…",
   "theme": "テーマ",
   "theme_builtin": "墨と金",
-  "select_hint": "左のカテゴリを選択してください"
+  "select_hint": "左のカテゴリを選択してください",
+  "footer_hints": "Esc 閉じる · Ctrl+S 保存",
+  "no_pages": "このカテゴリにページがありません",
+  "toast_captured": "キャプチャ: ",
+  "capture_waiting": "新しいキーを押してください…",
+  "capture_result": "新しいキー:",
+  "capture_conflict": "次のバインドと競合: ",
+  "capture_save": "保存",
+  "capture_cancel": "キャンセル",
+  "font": "フォント",
+  "font_system": "システム既定",
+  "font_size": "フォントサイズ",
+  "font_dir_hint": ".ttf/.otf をゲームの fonts フォルダまたは Documents\\PBZ\\PBZFM\\fonts に置いてください"
 })json";
 
 static const char* kJsonKr =
@@ -158,11 +188,21 @@ R"json({
   "save": "설정 저장",
   "close_menu": "메뉴 닫기 (Esc)",
   "saved": "PBZFM.ini에 저장했습니다",
-  "search": "검색",
-  "search_hint": "입력하여 모드 필터링...",
   "theme": "테마",
   "theme_builtin": "먹과 금",
-  "select_hint": "왼쪽에서 카테고리를 선택하세요"
+  "select_hint": "왼쪽에서 카테고리를 선택하세요",
+  "footer_hints": "Esc 닫기 · Ctrl+S 저장",
+  "no_pages": "이 카테고리에 페이지가 없습니다",
+  "toast_captured": "캡처됨: ",
+  "capture_waiting": "새 키를 누르세요…",
+  "capture_result": "새 키:",
+  "capture_conflict": "다음 바인딩과 충돌: ",
+  "capture_save": "저장",
+  "capture_cancel": "취소",
+  "font": "글꼴",
+  "font_system": "시스템 기본값",
+  "font_size": "글꼴 크기",
+  "font_dir_hint": ".ttf/.otf 파일을 게임 fonts 폴더 또는 Documents\\PBZ\\PBZFM\\fonts에 넣으세요"
 })json";
 
 static std::wstring Utf8ToWide(const std::string& u) {

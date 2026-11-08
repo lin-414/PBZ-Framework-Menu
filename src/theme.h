@@ -1,9 +1,11 @@
 // PBZFM theme - "ink & gold" (玄墨鎏金). Palette and shapes distilled from the
 // game's HUD components (boss bar / nameplates / skill diamonds): near-black
 // ink panels, silver hairline frames, bronze-gold highlights, cinnabar-red
-// marks, sharp corners everywhere. ApplyPbzTheme assigns every ImGuiCol so no
-// default-theme value leaks through; menu.cpp reuses the palette for the
-// hand-drawn decorations (title hairline, corner brackets, seal square).
+// marks. The window shell stays square (the corner-bracket chrome needs it);
+// controls and popups carry a light 4px rounding. ApplyPbzTheme assigns every
+// ImGuiCol so no default-theme value leaks through; menu.cpp reuses the
+// palette for the hand-drawn decorations (title hairline, corner brackets,
+// seal square).
 #pragma once
 
 #include <imgui.h>

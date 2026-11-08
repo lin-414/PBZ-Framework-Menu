@@ -30,9 +30,19 @@
   "save": "保存配置",
   "close_menu": "关闭菜单 (Esc)",
   "saved": "已保存到 PBZFM.ini",
-  "search": "搜索",
-  "search_hint": "输入以筛选模组…",
   "theme": "主题",
   "theme_builtin": "玄墨鎏金",
-  "select_hint": "在左侧选择一个分类"
+  "select_hint": "在左侧选择一个分类",
+  "footer_hints": "Esc 关闭 · Ctrl+S 保存",
+  "no_pages": "该分类没有页面",
+  "toast_captured": "已捕获 ",
+  "capture_waiting": "按下新按键…",
+  "capture_result": "新按键:",
+  "capture_conflict": "与现有绑定冲突: ",
+  "capture_save": "保存",
+  "capture_cancel": "取消",
+  "font": "字体",
+  "font_system": "系统默认",
+  "font_size": "字号",
+  "font_dir_hint": "把 .ttf/.otf 放入 游戏目录\\fonts 或 Documents\\PBZ\\PBZFM\\fonts"
 }

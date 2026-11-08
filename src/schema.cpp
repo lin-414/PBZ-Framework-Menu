@@ -4,8 +4,11 @@
 #include "flatjson.h"
 #include "i18n.h"
 #include "config.h"
+#include "menu.h"
+#include "paths.h"
 #include "registry.h"
 #include "theme.h"
+#include "widgets.h"
 
 #include <imgui.h>
 #include <algorithm>
@@ -33,9 +36,29 @@ float KeyButtonWidth(const char* label) {
 
 std::wstring Utf8ToWide(const std::string& u);
 
-std::wstring DataDir() { return RootFile(L"data"); }
+std::wstring DataDir() { return UserStateDir() + L"\\data"; }
 std::wstring StorePath(const std::string& store) {
-    return DataDir() + L"\\" + Utf8ToWide(store) + L".json";
+    const std::wstring wide = Utf8ToWide(store);
+    const std::wstring user = DataDir() + L"\\" + wide + L".json";
+    // 0.7.0 migration: stores used to live beside the mod (ModRoot\data), a
+    // folder mod managers deploy and watch - a write there trips "modified
+    // outside Vortex". One-time copy: when the user-state store does not exist
+    // yet and the legacy file does, adopt it so existing settings survive the
+    // upgrade. The legacy file is left in place (never deleted) - the mod
+    // folder stays read-only.
+    const std::wstring legacy = RootFile(L"data") + L"\\" + wide + L".json";
+    if (legacy != user &&
+        GetFileAttributesW(user.c_str()) == INVALID_FILE_ATTRIBUTES &&
+        GetFileAttributesW(legacy.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        CreateDirectoryW(DataDir().c_str(), nullptr);
+        if (CopyFileW(legacy.c_str(), user.c_str(), FALSE)) {
+            Log("[schema] store %s migrated to the user state dir", store.c_str());
+        } else {
+            Log("[schema] store %s migration copy failed (err=%lu) - starting fresh",
+                store.c_str(), GetLastError());
+        }
+    }
+    return user;
 }
 std::string WideToUtf8(const std::wstring& w) {
     if (w.empty()) return {};
@@ -310,17 +333,16 @@ void SchemaClearLastItemRect() {
     g_lastItemRect[0] = g_lastItemRect[1] = g_lastItemRect[2] = g_lastItemRect[3] = -1;
 }
 
-void RenderSchemaForm(ConfigDef& cfg, const I18n& i18n, float dt) {
-    (void)dt;
+void RenderSchemaForm(ConfigDef& cfg, const I18n& i18n, MenuUi& ui, float dt) {
     bool firstRectRecorded = false;
     for (auto& it : cfg.items) {
         switch (it.type) {
             case SCH_GROUP:
-                ImGui::SeparatorText(i18n.T(it.label.c_str()));
+                widgets::GroupHeader(i18n.T(it.label.c_str()));
                 break;
             case SCH_BOOL: {
                 bool b = it.ival != 0;
-                if (ImGui::Checkbox(i18n.T(it.label.c_str()), &b)) {
+                if (widgets::Switch(i18n.T(it.label.c_str()), &b, dt)) {
                     it.ival = b ? 1 : 0;
                     cfg.dirty = true;
                     cfg.FireChange(it.key.c_str());
@@ -329,7 +351,7 @@ void RenderSchemaForm(ConfigDef& cfg, const I18n& i18n, float dt) {
             }
             case SCH_INT: {
                 int v = (int)it.ival;
-                if (ImGui::SliderInt(i18n.T(it.label.c_str()), &v, (int)it.mn, (int)it.mx)) {
+                if (widgets::SliderInt(i18n.T(it.label.c_str()), &v, (int)it.mn, (int)it.mx, dt)) {
                     it.ival = v;
                     cfg.dirty = true;
                 }
@@ -338,7 +360,7 @@ void RenderSchemaForm(ConfigDef& cfg, const I18n& i18n, float dt) {
             }
             case SCH_FLOAT: {
                 float v = it.fval;
-                if (ImGui::SliderFloat(i18n.T(it.label.c_str()), &v, it.mn, it.mx, it.fmt.c_str())) {
+                if (widgets::SliderFloat(i18n.T(it.label.c_str()), &v, it.mn, it.mx, it.fmt.c_str(), dt)) {
                     it.fval = v;
                     cfg.dirty = true;
                 }
@@ -349,8 +371,9 @@ void RenderSchemaForm(ConfigDef& cfg, const I18n& i18n, float dt) {
                 int v = (int)it.ival;
                 std::vector<const char*> opts;
                 for (auto& o : it.options) opts.push_back(o.c_str());
-                if (ImGui::Combo(i18n.T(it.label.c_str()), &v, opts.data(), (int)opts.size())) {
-                    it.ival = v;
+                const int sel = widgets::Combo(i18n.T(it.label.c_str()), v, opts.data(), (int)opts.size());
+                if (sel != v) {
+                    it.ival = sel;
                     cfg.dirty = true;
                     cfg.FireChange(it.key.c_str());
                 }
@@ -379,10 +402,7 @@ void RenderSchemaForm(ConfigDef& cfg, const I18n& i18n, float dt) {
                     ImGui::Button(buttonLabel, ImVec2(buttonW, 0.0f));
                     theme::PopCapturingStyle();
                 } else if (ImGui::Button(buttonLabel, ImVec2(buttonW, 0.0f))) {
-                    g_capCfg = (void*)&cfg;
-                    g_capItem = (void*)&it;
-                    g_captureKind.store(CAP_SCHEMA_KEY, std::memory_order_relaxed);
-                    g_captureMode.store(1, std::memory_order_relaxed);
+                    BeginCaptureModal(ui, CAP_SCHEMA_KEY, -1, (void*)&cfg, (void*)&it);
                 }
                 break;
             }
@@ -411,10 +431,7 @@ void RenderSchemaForm(ConfigDef& cfg, const I18n& i18n, float dt) {
                     ImGui::Button(buttonLabel, ImVec2(buttonW, 0.0f));
                     theme::PopCapturingStyle();
                 } else if (ImGui::Button(buttonLabel, ImVec2(buttonW, 0.0f))) {
-                    g_capCfg = (void*)&cfg;
-                    g_capItem = (void*)&it;
-                    g_captureKind.store(CAP_SCHEMA_KEYCOMBO, std::memory_order_relaxed);
-                    g_captureMode.store(1, std::memory_order_relaxed);
+                    BeginCaptureModal(ui, CAP_SCHEMA_KEYCOMBO, -1, (void*)&cfg, (void*)&it);
                 }
                 break;
             }

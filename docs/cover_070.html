@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>PBZ-Framework Menu 0.7.0 cover</title>
+<style>
+  /* ===== 玄墨鎏金 palette (from src/theme.h) =====
+     ink #0C0B0A  panel #131211  frame #1D1B18  frameHover #26231E
+     button #23201B  buttonHov #3A342A  buttonAct #55492F
+     silver #D9D5C9  silverDim #8B867B
+     gold #C9A468  goldBright #E9CD93
+     cinnabar #D2543F  cinnabarDp #8F2E21
+     rice #E8E3D5  riceDim #7C766C */
+  @font-face {
+    font-family: 'FAS';
+    src: url('/assets/fonts/fa-solid-900.ttf') format('truetype');
+  }
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  html, body { background: #0C0B0A; }
+  .stage {
+    position: relative; width: 2560px; height: 1440px; overflow: hidden;
+    font-family: "Microsoft YaHei", "Segoe UI", sans-serif;
+    background:
+      radial-gradient(1400px 900px at 26% 38%, #1A1613 0%, rgba(26,22,19,0) 62%),
+      radial-gradient(900px 700px at 78% 26%, rgba(201,164,104,0.075) 0%, rgba(201,164,104,0) 60%),
+      linear-gradient(160deg, #12100E 0%, #0C0B0A 55%, #0A0908 100%);
+    color: #E8E3D5;
+  }
+  /* ---- HUD hairline frame + gold corner ticks ---- */
+  .hudframe { position: absolute; inset: 46px; border: 1px solid rgba(139,134,123,0.15); pointer-events: none; }
+  .tick { position: absolute; width: 34px; height: 34px; }
+  .tick i { position: absolute; background: rgba(201,164,104,0.62); }
+  .tick .h { width: 34px; height: 2px; } .tick .v { width: 2px; height: 34px; }
+  .tick.tl { left: 46px; top: 46px; } .tick.tr { right: 46px; top: 46px; transform: scaleX(-1); }
+  .tick.bl { left: 46px; bottom: 46px; transform: scaleY(-1); } .tick.br { right: 46px; bottom: 46px; transform: scale(-1); }
+  /* ---- watermark ---- */
+  .wm {
+    position: absolute; right: -30px; bottom: -230px; font-family: "KaiTi","STKaiti",serif;
+    font-size: 1050px; line-height: 1; color: rgba(232,227,213,0.032); user-select: none;
+  }
+  /* ---- left title block ---- */
+  .left { position: absolute; left: 128px; top: 236px; width: 1010px; }
+  .eyebrow { display: flex; align-items: center; gap: 22px; }
+  .seal {
+    width: 70px; height: 70px; border-radius: 7px; flex: none;
+    background: linear-gradient(150deg, #D2543F 0%, #A03323 100%);
+    box-shadow: inset 0 0 0 2px rgba(247,238,222,0.28), 0 6px 22px rgba(210,84,63,0.25);
+    display: flex; align-items: center; justify-content: center;
+    font-family: "KaiTi","STKaiti",serif; font-size: 46px; color: #F7EEDE; font-weight: 700;
+  }
+  .eyebrow .t { font-size: 21px; letter-spacing: 6px; color: #8B867B; font-weight: 600; }
+  .title { margin-top: 44px; }
+  .title .l1 { font-size: 116px; line-height: 1.08; font-weight: 700; color: #E8E3D5; letter-spacing: -1px; white-space: nowrap; }
+  .title .l2 { display: flex; align-items: center; gap: 34px; margin-top: 6px; }
+  .title .gold {
+    font-size: 116px; line-height: 1.08; font-weight: 700; letter-spacing: -1px;
+    background: linear-gradient(95deg, #E9CD93 8%, #C9A468 78%);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+  }
+  .ver {
+    font-size: 30px; font-weight: 700; color: #E9CD93; padding: 8px 24px; border-radius: 999px;
+    border: 1px solid rgba(201,164,104,0.55); background: rgba(201,164,104,0.10); letter-spacing: 1px;
+  }
+  .chips { display: flex; flex-wrap: wrap; gap: 16px; margin-top: 58px; }
+  .chip {
+    font-size: 23px; color: #D9D5C9; padding: 11px 26px; border-radius: 999px;
+    border: 1px solid rgba(201,164,104,0.38); background: rgba(201,164,104,0.06);
+  }
+  .chip b { color: #E9CD93; font-weight: 700; }
+  .cn-sub { margin-top: 54px; font-family: "KaiTi","STKaiti",serif; font-size: 46px; color: #D9D5C9; letter-spacing: 3px; }
+  .en-sub { margin-top: 18px; font-size: 21px; color: #7C766C; letter-spacing: 0.5px; white-space: nowrap; }
+
+  /* ================= menu window mockup ================= */
+  .win {
+    position: absolute; right: 112px; top: 192px; width: 1280px; height: 1060px;
+    background: rgba(19,18,17,0.97); border: 1px solid rgba(139,134,123,0.50);
+    box-shadow: 0 46px 130px rgba(0,0,0,0.60), 0 10px 36px rgba(0,0,0,0.50);
+    display: flex; flex-direction: column;
+  }
+  .titlebar {
+    height: 68px; flex: none; background: #141110; border-bottom: 1px solid rgba(139,134,123,0.32);
+    display: flex; align-items: center; justify-content: center; position: relative;
+  }
+  .titlebar .wt { font-size: 27px; color: #E8E3D5; letter-spacing: 0.5px; }
+  .tbtns { position: absolute; right: 14px; top: 0; height: 68px; display: flex; align-items: center; gap: 12px; }
+  .tbtn { width: 38px; height: 38px; border-radius: 4px; display: flex; align-items: center; justify-content: center; }
+  .tbtn.cap { background: #1D1B18; border: 1px solid rgba(139,134,123,0.45); }
+  .tbtn.cap span { font-family: 'FAS'; font-size: 19px; color: #C9A468; }
+  .tbtn.red { background: linear-gradient(150deg, #D2543F, #B03A28); box-shadow: inset 0 0 0 1px rgba(255,255,255,0.12); }
+  .winbody { flex: 1; display: flex; min-height: 0; }
+  /* ---- sidebar: card-ized tree ---- */
+  .side {
+    width: 372px; flex: none; padding: 16px 14px;
+    background: rgba(12,11,10,0.45); border-right: 1px solid rgba(139,134,123,0.20);
+  }
+  .card {
+    height: 58px; border-radius: 4px; margin-bottom: 9px; padding: 0 20px;
+    display: flex; align-items: center; gap: 14px;
+  }
+  .card .caret { font-family: 'FAS'; font-size: 15px; color: #8B867B; width: 18px; }
+  .card.g { background: rgba(29,27,24,0.80); border: 1px solid rgba(139,134,123,0.30); font-size: 25px; color: #E8E3D5; }
+  .card.c { margin-left: 30px; width: calc(100% - 30px); background: rgba(29,27,24,0.42); border: 1px solid rgba(139,134,123,0.14); font-size: 23px; color: #B9B4A6; }
+  .card.sel {
+    background: rgba(85,73,47,0.32); border: 1px solid rgba(201,164,104,0.60);
+    color: #E9CD93;
+  }
+  .card.sel .caret { color: #E9CD93; }
+  /* ---- content ---- */
+  .content { flex: 1; padding: 26px 38px 0 40px; display: flex; flex-direction: column; min-width: 0; }
+  .tabs { display: flex; gap: 34px; border-bottom: 1px solid rgba(139,134,123,0.22); flex: none; }
+  .tab { font-size: 26px; padding: 8px 6px 14px; position: relative; color: #B9B4A6; }
+  .tab.on { color: #E8E3D5; }
+  .tab.on::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 3px; background: #C9A468; }
+  .grp { margin-top: 42px; display: flex; align-items: center; gap: 20px; }
+  .grp .gt { font-size: 23px; font-weight: 700; color: #C9A468; letter-spacing: 2px; }
+  .grp .ln { flex: 1; height: 1px; background: rgba(139,134,123,0.28); }
+  .row { display: flex; align-items: center; justify-content: space-between; margin-top: 26px; }
+  .row .lbl { font-size: 24px; color: #E8E3D5; }
+  .ctl { display: flex; align-items: center; gap: 18px; }
+  /* pill switch (ON) */
+  .pill {
+    width: 94px; height: 42px; border-radius: 21px; position: relative; flex: none;
+    background: linear-gradient(150deg, #C9A468, #A9834B); box-shadow: inset 0 0 0 1px rgba(233,205,147,0.35);
+  }
+  .pill i { position: absolute; top: 5px; right: 5px; width: 32px; height: 32px; border-radius: 50%; background: #F2EDDF; box-shadow: 0 2px 6px rgba(0,0,0,0.4); }
+  /* combo */
+  .combo {
+    width: 470px; height: 48px; border-radius: 4px; background: #1D1B18;
+    border: 1px solid rgba(139,134,123,0.40); display: flex; align-items: center; padding: 0 20px;
+  }
+  .combo .cl { font-size: 22px; color: #8B867B; }
+  .combo .cv { margin-left: auto; font-size: 23px; color: #E8E3D5; }
+  .combo .dc { font-family: 'FAS'; font-size: 15px; color: #C9A468; margin-left: 16px; }
+  /* slider */
+  .slider { width: 470px; height: 48px; border-radius: 4px; background: #1D1B18; border: 1px solid rgba(139,134,123,0.40); position: relative; overflow: hidden; }
+  .slider .fill { position: absolute; left: 0; top: 0; bottom: 0; width: 42%; background: linear-gradient(90deg, rgba(201,164,104,0.35), rgba(201,164,104,0.75)); }
+  .slider .knob { position: absolute; left: 42%; top: 5px; margin-left: -8px; width: 16px; height: 38px; border-radius: 3px; background: #D9D5C9; box-shadow: 0 2px 8px rgba(0,0,0,0.5); }
+  .slider .val { position: absolute; right: 18px; top: 0; line-height: 48px; font-size: 22px; color: #E8E3D5; }
+  /* keycap button */
+  .keycap {
+    min-width: 210px; height: 48px; border-radius: 4px; background: #23201B;
+    border: 1px solid rgba(139,134,123,0.45); display: flex; align-items: center; justify-content: center;
+    font-size: 24px; color: #E8E3D5; letter-spacing: 1px;
+  }
+  .savebtn {
+    margin-top: 40px; width: 280px; height: 52px; border-radius: 4px; background: #23201B;
+    border: 1px solid rgba(139,134,123,0.50); display: flex; align-items: center; justify-content: center;
+    font-size: 24px; color: #E8E3D5; letter-spacing: 2px;
+  }
+  /* footer */
+  .winfoot {
+    height: 58px; flex: none; border-top: 1px solid rgba(139,134,123,0.22);
+    display: flex; align-items: center; justify-content: flex-end; padding: 0 26px;
+    font-size: 21px; color: #8B867B;
+  }
+  .winfoot b { color: #D9D5C9; font-weight: 600; }
+  /* toast */
+  .toast {
+    position: absolute; right: 132px; top: 118px; z-index: 5;
+    display: flex; align-items: center; gap: 14px; padding: 15px 26px; border-radius: 6px;
+    background: rgba(29,27,24,0.97); border: 1px solid rgba(201,164,104,0.50);
+    box-shadow: 0 14px 40px rgba(0,0,0,0.5); font-size: 23px; color: #E8E3D5;
+  }
+  .toast .ck { font-family: 'FAS'; font-size: 18px; color: #E9CD93; }
+</style>
+</head>
+<body>
+<div class="stage">
+  <div class="hudframe"></div>
+  <div class="tick tl"><i class="h"></i><i class="v"></i></div>
+  <div class="tick tr"><i class="h"></i><i class="v"></i></div>
+  <div class="tick bl"><i class="h"></i><i class="v"></i></div>
+  <div class="tick br"><i class="h"></i><i class="v"></i></div>
+  <div class="wm">刃</div>
+
+  <!-- ===== left title block ===== -->
+  <div class="left">
+    <div class="eyebrow">
+      <div class="seal">锋</div>
+      <div class="t">PHANTOM BLADE ZERO · UE4SS MOD</div>
+    </div>
+    <div class="title">
+      <div class="l1">PBZ-Framework</div>
+      <div class="l2"><span class="gold">Menu</span><span class="ver">v0.7.0</span></div>
+    </div>
+    <div class="chips">
+      <div class="chip"><b>F8</b> 一键呼出</div>
+      <div class="chip"><b>Vortex</b> 安全</div>
+      <div class="chip"><b>FSR3</b> 帧生成安全</div>
+      <div class="chip">四语言</div>
+      <div class="chip">自定义字体</div>
+    </div>
+    <div class="cn-sub">《影之刃零》游戏内模组菜单框架</div>
+    <div class="en-sub">In-game mod menu framework · overlay rendering · never touches the swap chain</div>
+  </div>
+
+  <!-- ===== menu window mockup (0.7.0 visual language) ===== -->
+  <div class="toast"><span class="ck">&#xf00c;</span>已保存</div>
+  <div class="win">
+    <div class="titlebar">
+      <div class="wt">PBZ-Framework Menu</div>
+      <div class="tbtns">
+        <div class="tbtn red"></div>
+        <div class="tbtn cap"><span>&#xf00d;</span></div>
+      </div>
+    </div>
+    <div class="winbody">
+      <div class="side">
+        <div class="card g"><span class="caret">&#xf078;</span>PBZPhotoMode</div>
+        <div class="card c">截图直通</div>
+        <div class="card c">键位</div>
+        <div class="card g"><span class="caret">&#xf078;</span>演示模组</div>
+        <div class="card c">自定义页面</div>
+        <div class="card g"><span class="caret">&#xf078;</span>PBZ-Framework Menu</div>
+        <div class="card c sel">设置</div>
+      </div>
+      <div class="content">
+        <div class="tabs">
+          <div class="tab on">设置</div>
+          <div class="tab">键位</div>
+        </div>
+        <div class="grp"><span class="gt">常规</span><span class="ln"></span></div>
+        <div class="row"><span class="lbl">菜单持久化</span><div class="ctl"><div class="pill"><i></i></div></div></div>
+        <div class="row"><span class="lbl">界面语言</span><div class="ctl"><div class="combo"><span class="cl">语言</span><span class="cv">简体中文</span><span class="dc">&#xf078;</span></div></div></div>
+        <div class="grp"><span class="gt">外观</span><span class="ln"></span></div>
+        <div class="row"><span class="lbl">界面字号</span><div class="ctl"><div class="slider"><div class="fill"></div><div class="knob"></div><span class="val">105%</span></div></div></div>
+        <div class="row"><span class="lbl">界面字体</span><div class="ctl"><div class="combo"><span class="cl">字体</span><span class="cv">微软雅黑</span><span class="dc">&#xf078;</span></div></div></div>
+        <div class="grp"><span class="gt">热键</span><span class="ln"></span></div>
+        <div class="row"><span class="lbl">打开菜单</span><div class="ctl"><div class="keycap">F8</div></div></div>
+        <div class="row"><span class="lbl">截图直通</span><div class="ctl"><div class="keycap">Ctrl+P</div></div></div>
+        <div class="savebtn">保存配置</div>
+      </div>
+    </div>
+    <div class="winfoot"><b>Esc</b>&nbsp;关闭&nbsp;&nbsp;·&nbsp;&nbsp;<b>Ctrl+S</b>&nbsp;保存</div>
+  </div>
+</div>
+</body>
+</html>

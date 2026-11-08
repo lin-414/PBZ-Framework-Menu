@@ -5,6 +5,7 @@
 // the DLL keeps its real definitions.
 #include "common.h"
 #include "i18n.h"
+#include "menu.h"
 #include "textures.h"
 #include "theme.h"
 
@@ -62,6 +63,12 @@ namespace theme {
 void PushCapturingStyle() {}
 void PopCapturingStyle() {}
 } // namespace theme
+
+// schema.cpp's KEY/KEYCOMBO rows arm the render-side capture modal, which only
+// exists in menu.cpp (not part of the device-free test link).
+void BeginCaptureModal(MenuUi& ui, int kind, int slot, void* capCfg, void* capItem) {
+    (void)ui; (void)kind; (void)slot; (void)capCfg; (void)capItem;
+}
 
 const char* I18n::T(const char* key) const { return key; }
 

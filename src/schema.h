@@ -66,7 +66,7 @@ void SchemaSaveAllDirty();                          // called on menu close
 // capture flow for SCH_KEY items. Commit semantics:
 //   BOOL/ENUM/KEY: change fires immediately; INT/FLOAT: on release
 //   (IsItemDeactivatedAfterEdit). File writes happen on ConfigSave / menu close.
-void RenderSchemaForm(ConfigDef& cfg, const I18n& i18n, float dt);
+void RenderSchemaForm(ConfigDef& cfg, const I18n& i18n, MenuUi& ui, float dt);
 bool SchemaGetLastItemRect(float out_xyxy[4]);   // overlay-client px, false until a form rendered
 // L4: invalidate the automation rect when the shown page changes, so a stale
 // rect from the previous page is never reported as the current page's item.

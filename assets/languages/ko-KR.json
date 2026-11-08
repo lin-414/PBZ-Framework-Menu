@@ -30,9 +30,19 @@
   "save": "설정 저장",
   "close_menu": "메뉴 닫기 (Esc)",
   "saved": "PBZFM.ini에 저장했습니다",
-  "search": "검색",
-  "search_hint": "입력하여 모드 필터링...",
   "theme": "테마",
   "theme_builtin": "먹과 금",
-  "select_hint": "왼쪽에서 카테고리를 선택하세요"
+  "select_hint": "왼쪽에서 카테고리를 선택하세요",
+  "footer_hints": "Esc 닫기 · Ctrl+S 저장",
+  "no_pages": "이 카테고리에 페이지가 없습니다",
+  "toast_captured": "캡처됨: ",
+  "capture_waiting": "새 키를 누르세요…",
+  "capture_result": "새 키:",
+  "capture_conflict": "다음 바인딩과 충돌: ",
+  "capture_save": "저장",
+  "capture_cancel": "취소",
+  "font": "글꼴",
+  "font_system": "시스템 기본값",
+  "font_size": "글꼴 크기",
+  "font_dir_hint": ".ttf/.otf 파일을 게임 fonts 폴더 또는 Documents\\PBZ\\PBZFM\\fonts에 넣으세요"
 }

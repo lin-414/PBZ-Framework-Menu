@@ -14,6 +14,7 @@ data/
 # editor junk
 .vs/
 .vscode/
+.zcode/
 
 # local tooling / junk created at workspace root
 Python/

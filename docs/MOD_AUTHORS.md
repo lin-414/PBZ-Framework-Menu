@@ -189,6 +189,23 @@ SliderInt / Combo / LastItemRect`，0.4.0 新增 `InputText(label, buf, bufSize)
 `CollapsingHeader` / `Selectable(label, selected)` / `ProgressBar(fraction, width,
 overlay)` / `ColorEdit3(label, rgb[3])`。回调卡住 = 整个菜单卡住。
 
+0.7.0 起视觉换肤：`Checkbox` 渲染为药丸开关、`SliderFloat/Int` 渲染为带进度填充的
+自绘滑条（与框架自身设置页同款，签名与提交语义不变；滑条 Ctrl+点击 弹出数值输入框）。
+只依赖控件矩形（`LastItemRect`）的代码不受影响——开关整行（标签+滑块）和滑条
+全宽矩形的记录方式与原版一致。
+
+自绘控件遵循 ImGui 的 `##` 约定：`Checkbox("##id", &v)` / `Combo("##id", ...)`
+不显示标签文本（id 仍取全串），`"标签##id"` 只显示 `##` 前的部分——可以用
+`[Checkbox ##id][SameLine][SliderFloat "可见标签"]` 搭出「独立开关 + 带标签滑条」
+的行布局（PBZPhotoModeCpp 的 Bool 行就是这个形态）。
+
+v4 起新增可选导出 `PBZFM_SliderFloatEx(label, v, mn, mx, fmt, flags)`：同款自绘滑条并
+接受滑条 flags——`PBZFM_SLIDER_LOGARITHMIC`（0x20）开启对数刻度，跨数量级字段
+（如对焦距离 1..100000）不再"1 像素跳 500"。滑条与下拉都尊重 `SetNextItemWidth`
+（不设宽度保持满宽，`[控件][按钮]` 窄行布局可用）。拖动中内部 `MarkItemEdited`，
+配合 ImGui 上下文的 `IsItemDeactivatedAfterEdit()` 与原生滑条提交语义一致。
+该成员在 v4 之前的框架上为 NULL，使用前判空并回退 `SliderFloat`/原生控件。
+
 ### 菜单开关事件与纹理（0.4.0）
 
 ```cpp
@@ -260,11 +277,17 @@ en-US 表 → 查不到原样显示。因此：
 | 文件 | 位置 |
 | --- | --- |
 | 框架本体 | `ue4ss\Mods\PBZFM\dlls\PBZFM.dll` |
-| 框架配置（呼出键 / 语言 / UI 缩放与不透明度 / 主题） | `ue4ss\Mods\PBZFM\PBZFM.ini` |
-| 你的设置数据 | `ue4ss\Mods\PBZFM\data\<store>.json` |
+| 框架配置（呼出键 / 语言 / UI 缩放与不透明度 / 主题 / 面板布局 / 上次页签） | `Documents\PBZ\PBZFM\PBZFM.ini`（用户态；包内 `Mods\PBZFM\PBZFM.ini` 只是只读出厂默认） |
+| 你的设置数据 | `Documents\PBZ\PBZFM\data\<store>.json` |
 | 翻译表 | `ue4ss\Mods\PBZFM\languages\<lang>.json` |
 | 日志（排障先看） | `Documents\PBZ\Logs\PBZFM.log`（不可写时回落 `Mods\PBZFM\PBZFM.log`） |
-| 框架"截取屏幕"按钮产物 | `ue4ss\Mods\PBZFM\Screenshots\` |
+| 框架"截取屏幕"按钮产物 | `Documents\PBZ\PBZFM\Screenshots\` |
+
+0.7.0 起全部可写状态在用户态目录（`Documents\PBZ\PBZFM\`）：模组目录被模组管理器
+（Vortex）部署监管，运行时写入会触发"文件在管理器外被修改"，重部署还会还原文件——
+所以框架不再改动模组目录里的任何文件。0.6.x 的旧位置文件（`Mods\PBZFM\PBZFM.ini`、
+`Mods\PBZFM\data\<store>.json`）首次运行自动 copy-once 迁移，原文件保留不动。
+`Documents` 不可写时整体回落到模组目录（与日志同一兜底策略），行为退回 0.6.x。
 
 另有 `PBZFM_IsMenuOpen()` 供客户端轮询菜单开关（0.4.0 起更推荐上面的 `OnMenuEvent` 事件）；
 `PBZFM_GetSectionCount /`PBZFM_GetSectionCount /
