@@ -447,6 +447,35 @@ void TestInputQueueEviction() {
     InputResetDropStats();
 }
 
+// 菜单文本通道：钩子把按键吞在输入法之前，菜单要自己产出布局字符（等价于
+// imgui_impl_win32 转发 WM_CHAR），否则 InputText 永远收不到键入、输入法也
+// 切不到英文。锁死 VK->字符 的基本语义与队列路径。
+void TestTextChannel() {
+    using namespace pbzfm;
+
+    wchar_t out[2]{};
+    // 字母：无修饰 -> 小写，Shift -> 大写（布局为系统默认/中文拼音时同样成立）。
+    CHECK(VkToChars('A', 0x1E, 0, out) == 1 && out[0] == L'a');
+    CHECK(VkToChars('A', 0x1E, 0x2u, out) == 1 && out[0] == L'A');
+    // Shift+1 -> 产出一个非 '1' 的符号（US/拼音布局都是 '!'）。
+    CHECK(VkToChars('1', 0x02, 0x2u, out) == 1 && out[0] != L'1');
+    // Ctrl 是快捷键语义，不是文本。
+    CHECK(VkToChars('A', 0x1E, 0x1u, out) == 0);
+    // Esc/Enter 产出控制字符，必须被丢弃（走 Key 事件）。
+    CHECK(VkToChars(VK_ESCAPE, 0x01, 0, out) == 0);
+    CHECK(VkToChars(VK_RETURN, 0x1C, 0, out) == 0);
+    // 空格是合法文本。
+    CHECK(VkToChars(VK_SPACE, 0x39, 0, out) == 1 && out[0] == L' ');
+
+    // 队列路径：InputPushCharWchar 产出 Char 事件，控制字符被拒。
+    InputEvent e{};
+    while (InputPop(&e)) {}
+    InputPushCharWchar(L'x');
+    CHECK(InputPop(&e) && e.type == InputEvent::Char && e.wch[0] == L'x' && e.wch[1] == 0);
+    InputPushCharWchar(L'\t');
+    CHECK(!InputPop(&e));
+}
+
 // 方案 C：后端策略是纯判定，必须在单测里锁死——它决定「装不装全局钩子」，
 // 判错一次就会把系统输入流重新污染回去。
 void TestInputBackendPolicy() {
@@ -712,6 +741,7 @@ int main() {
     Run("M2 schema key escaping", TestSchemaKeyEscaping);
     Run("key combo codec", TestKeyCodec);
     Run("L1 input queue eviction", TestInputQueueEviction);
+    Run("text channel (menu typing)", TestTextChannel);
     Run("C input backend policy", TestInputBackendPolicy);
     Run("C ignore lock tracker", TestIgnoreLockTracker);
     Run("C input_mode config", TestInputModeConfig);

@@ -36,6 +36,10 @@ const char* const kVersion = "0.5.2-test";
 // Silent: the tests assert state, never log text.
 void Log(const char*, ...) {}
 
+// input.cpp's hook-side fail-safe calls this; the real one lives in overlay.cpp
+// (not linked here). Unit tests never open the menu, so this must not run.
+void OverlayEmergencyInputRestore() {}
+
 namespace {
 
 std::wstring ExeDir() {

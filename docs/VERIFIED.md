@@ -172,6 +172,26 @@
 | 页签子行（pages.size()>1 的 pgi 行）同样居中 | ✅ 代码走查（host 演示模组单页不触发该路径；实机以 PBZPhotoMode 多页节点复核 ⏳） |
 | host 回归 fail=0；framework_test 全绿 | ✅ |
 
+## 2026-11-09 修复：菜单打开后整机键鼠无响应 + 菜单内无法键入文本（host 回归 fail=0；实机复核待做）
+
+实机反馈：打开叠加层后"什么都做不了，鼠标没反应，也切换不了英文"。代码走查定位到两个独立缺陷：
+
+1. **搁浅缺陷**：菜单打开时 LL 钩子吞掉全部键鼠，唯一能解除吞食的是渲染线程（消费
+   队列、响应 F8/Esc）。若渲染线程在 `SetVisible(true)` 内部死掉或卡死（模组
+   `OnMenuEvent`/页面回调、字体重建、设备重建），旧代码没有任何检测——钩子会**永久吞死**
+   键鼠，用户只能强杀游戏进程。这正是"打开叠加层后什么都做不了"的机制。
+2. **文本缺陷**：钩子把按键吞在输入法之前（`ToUnicode` 从未被调用、`AddInputCharacter*`
+   从未被喂），`InputText` 控件收不到任何键入；输入法的切换热键本身也被吞——
+   "切换不了英文"。
+
+| 项 | 结果 |
+| --- | --- |
+| 渲染线程心跳 + 钩子侧熔断：`SetVisible(true)` 先 `InputArmHeartbeat()`（2s 宽限），`RenderFrame` 每帧消费完输入后 `InputPumpHeartbeat()`；KbProc/MouseProc 检测到 `g_menuOpen` 为真但心跳过期 >2s 时调 `OverlayEmergencyInputRestore()`（恢复 Raw Input 归属 + `g_menuOpen=false`），钩子立刻停止吞食。应急路径刻意不碰窗口/ShowWindow（钩子回调里跨线程窗口调用会阻塞）——画面可能仍冻结，但键鼠与呼出键立即还给用户 | ✅ framework_test + synthetic fail=0 |
+| 菜单文本通道：`InputEvent::Char`（1-2 个 UTF-16 单元）；OS 钩子路径在 KbProc 下行沿用 `VkToChars()`（`ToUnicodeEx` + 前台窗口布局，Ctrl 不产文本，Esc/Enter 等控制字符走 Key 事件）产出布局字符；引擎模式 `WM_CHAR` → `InputPushCharWchar`。overlay.cpp 消费端 `AddInputCharacterUTF16`（ImGui 自动合并代理对）。逐出策略：Char 可被挤出（丢字可容忍），永不被判成 up-edge | ✅ framework_test "text channel (menu typing)" 全绿（字母大小写/Shift 符号/Ctrl 零产出/控制字符拒绝/空格） |
+| host 回归（--synthetic 全流程：开菜单/点击/设置页/直通借用窗/关菜单/B2 子类化还原） | ✅ fail=0 |
+| real 模式回归（F8 经 LL 钩子路径） | ⏳ 本机桌面被占用时钩子收不到注入按键（ARCHITECTURE.md 已知系统行为）；需无人值守桌面重跑 |
+| 实机复核：开菜单后键鼠立即响应；卡死场景（若复现）≤2s 自动解除吞食并留 `[input] ERROR: menu is open but input has not been consumed` 日志；设置页输入框可键入字母/数字 | ⏳ 换新包待玩家确认 |
+
 ## 2026-11-08 美化：Combo 选项弹窗换入卡片族（host 06_combo_popup 目检通过；实机复核待做）
 
 实机反馈：下拉的**选项列表**还是原生 Selectable 样式（闭合控件已换肤，弹窗没换）。弹窗改为

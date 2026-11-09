@@ -962,6 +962,12 @@ void RenderFrame() {
                 io.AddMouseButtonEvent(ev.key, ev.down);
                 break;
             case InputEvent::Wheel: io.AddMouseWheelEvent(ev.wx, ev.wy); break;
+            case InputEvent::Char:
+                // One UTF-16 unit per call; ImGui merges surrogate pairs fed in
+                // sequence (InputQueueSurrogate).
+                if (ev.wch[0]) io.AddInputCharacterUTF16((ImWchar16)ev.wch[0]);
+                if (ev.wch[1]) io.AddInputCharacterUTF16((ImWchar16)ev.wch[1]);
+                break;
             case InputEvent::Move: {
                 POINT p{ (LONG)ev.wx, (LONG)ev.wy };
                 ScreenToClient(g_ov.hwnd, &p);
@@ -998,6 +1004,11 @@ void RenderFrame() {
         ScreenToClient(g_ov.hwnd, &mp);
         io.AddMousePosEvent((float)mp.x, (float)mp.y);
     }
+
+    // Heartbeat: this frame consumed everything the hooks queued. The hook
+    // thread disarms the swallow when this goes silent for >2 s (render thread
+    // dead or wedged), so the user can never be stranded by a frozen menu.
+    InputPumpHeartbeat();
 
     if (now.QuadPart >= g_ov.diagNext.QuadPart) {
         g_ov.diagNext.QuadPart = now.QuadPart + g_ov.qpcFreq.QuadPart;
@@ -1157,6 +1168,11 @@ void SetVisible(bool v) {
     if (v == g_ov.visible) return;
     g_ov.visible = v;
     if (v) {
+        // Arm the input heartbeat FIRST: the mod menu-open dispatch below runs
+        // client code on this thread, and if it (or the first frame) never
+        // returns, the hooks must see a stale heartbeat and give the user their
+        // input back instead of swallowing it forever.
+        InputArmHeartbeat();
         g_ov.gw->UpdateGeometry();
         if (g_ov.gw->w != g_ov.w || g_ov.gw->h != g_ov.h) {
             ResizeSwapchain(g_ov.gw->w, g_ov.gw->h);
@@ -1388,6 +1404,20 @@ DWORD WINAPI RenderThread(LPVOID) {
 }
 
 } // namespace
+
+// Hook-thread fail-safe (see input.cpp EmergencyDisarm): the render thread has
+// stopped consuming input while the menu claims to be open. Restore the
+// process's raw-input registration and drop the menu-open flag so both hooks
+// stop swallowing. Deliberately does NOT touch windows/ShowWindow from here -
+// the calling thread is a low-level hook, and window APIs would block on a
+// wedged window thread. A frozen frame may stay on screen until the game
+// restarts; keyboard, mouse and the toggle key all work again immediately.
+// RestoreGameRawInput is idempotent with ownership checks, so a later
+// SetVisible(false) from a recovering render thread stays correct.
+void OverlayEmergencyInputRestore() {
+    RestoreGameRawInput();
+    g_menuOpen.store(false, std::memory_order_release);
+}
 
 ID3D11Device* OverlayDevice() {
     return g_ov.dev.Get();
