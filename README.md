@@ -6,9 +6,11 @@
 **快捷键呼出的游戏内设置界面**、多语言、以及可由框架统一编辑的模组配置（含键位）。
 模组如何注册自己的分区、设置页与热键，见《模组作者接入指南》。
 
-当前状态：**0.7.0**。输入方案与截图直通（0.2.0/0.3.3）已实机验证，机制与实机铁律
+当前状态：**0.7.1**。输入方案与截图直通（0.2.0/0.3.3）已实机验证，机制与实机铁律
 详见 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)；验证记录在
-[docs/VERIFIED.md](docs/VERIFIED.md)。0.4.0 是面向模组作者的一版（SDK API 版本 2）：
+[docs/VERIFIED.md](docs/VERIFIED.md)。0.7.1 修复渲染线程卡死吞死键鼠的搁浅缺陷
+（心跳熔断）并补上菜单文本通道（输入框可键入、输入法可切换）；0.4.0 是面向
+模组作者的一版（SDK API 版本 2）：
 
 - **ABI 兼容策略**：必需核心 + 可选导出。旧头文件配新框架继续工作，新功能在旧框架上
   退化为 NULL 指针（判空调用），导出名与签名一旦发布永不更改（[sdk/pbzfm.h](sdk/pbzfm.h)，
@@ -72,7 +74,7 @@ ctest --test-dir build   :: i18n 单测（也可手动跑 build\i18n_test.exe）
 ## 游戏内安装（用户用模组管理器自行完成，自动化不碰游戏目录）
 
 1. 安装 [UE4SS for PBZ](https://www.nexusmods.com/phantombladezero/mods/5)（KintaroModding fork）。
-2. 用模组管理器（或手动解压）把 `dist/PBZ-Framework-Menu_0.7.0.zip` 装到
+2. 用模组管理器（或手动解压）把 `dist/PBZ-Framework-Menu_0.7.1.zip` 装到
    `<游戏目录>\platform\steam\ue4ss\Mods\`，形成
    `ue4ss\Mods\PBZFM\{dlls\PBZFM.dll, enabled.txt, PBZFM.ini, languages\}`。
    包内的 `PBZFM.ini` 是只读出厂默认；可写的用户配置在 `Documents\PBZ\PBZFM\`

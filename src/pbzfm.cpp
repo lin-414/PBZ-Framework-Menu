@@ -42,7 +42,7 @@ std::atomic<void*> g_gameHwnd{ nullptr };
 std::atomic<int>  g_inputReset{ 0 };
 
 #ifndef PBZFM_VERSION_STR
-#define PBZFM_VERSION_STR "0.7.0"
+#define PBZFM_VERSION_STR "0.7.1"
 #endif
 const char* const kVersion = PBZFM_VERSION_STR;
 
