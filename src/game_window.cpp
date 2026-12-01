@@ -144,7 +144,10 @@ LRESULT CALLBACK GameWndProc(HWND h, UINT msg, WPARAM w, LPARAM l) {
             case WM_CHAR:
                 // Only the open menu owns text input; closed, the game must
                 // still receive WM_CHAR (chat / console / name entry).
-                if (g_menuOpen.load(std::memory_order_relaxed)) return 0;
+                if (g_menuOpen.load(std::memory_order_relaxed)) {
+                    InputPushCharWchar((wchar_t)w);   // menu text channel (one UTF-16 unit)
+                    return 0;
+                }
                 return CallWindowProc(g_origProc ? g_origProc : DefWindowProcW, h, msg, w, l);
             default:
                 break;

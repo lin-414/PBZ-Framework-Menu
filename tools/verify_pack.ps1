@@ -17,7 +17,7 @@ foreach ($n in @("engine", "os")) {
     Get-ChildItem -Recurse -File $root | ForEach-Object {
         Write-Host ("  " + $_.FullName.Substring($root.Length + 1) + "  " + $_.Length)
     }
-    $iniPath = Join-Path $root "PBZFM.ini"
+    $iniPath = Join-Path $root "PBZFM.default.ini"
     $ini = [System.IO.File]::ReadAllText($iniPath, [System.Text.Encoding]::UTF8)
     $lines = $ini -split "`r?`n"
     $modeLines = @($lines | Where-Object { $_ -match '^\s*input_mode\s*=' })

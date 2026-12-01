@@ -2,6 +2,7 @@
 #include "common.h"   // M1: WriteFileAtomic / Log live with the module entry TU
 #include <cstdio>
 #include <cstring>
+#include <cmath>
 #include <cwchar>
 #include <algorithm>
 
@@ -46,11 +47,87 @@ static std::string ReadFileText(const std::wstring& path) {
 // M1: the shared atomic primitive lives in pbzfm.cpp so config and schema
 // stores can never diverge into a torn/partial write implementation.
 
-bool Config::Load(const std::wstring& path) {
-    std::string text = ReadFileText(path);
-    if (text.empty()) return false;
+// ---- 0.7.6: template + user-instance delta --------------------------------
+// One serializer feeds both the delta comparison and the file writer. Every key
+// is always emitted - including an unset panel rect, as its sentinel - so the
+// template and the instance have identical key order and the merge can compare
+// by index instead of re-parsing text.
+struct Kv {
+    const char* section;
+    const char* key;
+    std::string value;
+};
+
+static std::vector<Kv> SerializeConfig(const Config& c) {
+    char buf[64];
+    std::vector<Kv> kv;
+    kv.push_back({"framework", "language", c.language});
+    kv.push_back({"framework", "input_mode", c.inputMode.empty() ? std::string("auto") : c.inputMode});
+    kv.push_back({"framework", "toggle_key", Config::VkName(c.toggleVk)});
+    std::string chords;
+    for (size_t i = 0; i < c.passthroughKeys.size(); ++i) {
+        if (i) chords += ", ";
+        chords += Config::ChordToString(c.passthroughKeys[i]);
+    }
+    kv.push_back({"framework", "passthrough_keys", chords});
+    kv.push_back({"framework", "passthrough_replay", c.passthroughReplay ? "true" : "false"});
+    kv.push_back({"framework", "capture_exclude", c.captureExclude ? "true" : "false"});
+    snprintf(buf, sizeof(buf), "%.2f", c.uiScale);
+    kv.push_back({"ui", "ui_scale", buf});
+    snprintf(buf, sizeof(buf), "%.2f", c.uiOpacity);
+    kv.push_back({"ui", "ui_opacity", buf});
+    kv.push_back({"ui", "theme", c.theme});
+    kv.push_back({"ui", "font_file", c.fontFile});
+    snprintf(buf, sizeof(buf), "%.0f", c.fontSize);
+    kv.push_back({"ui", "font_size", buf});
+    snprintf(buf, sizeof(buf), "%.4f", c.panelX);
+    kv.push_back({"ui", "panel_x", buf});
+    snprintf(buf, sizeof(buf), "%.4f", c.panelY);
+    kv.push_back({"ui", "panel_y", buf});
+    snprintf(buf, sizeof(buf), "%.4f", c.panelW);
+    kv.push_back({"ui", "panel_w", buf});
+    snprintf(buf, sizeof(buf), "%.4f", c.panelH);
+    kv.push_back({"ui", "panel_h", buf});
+    kv.push_back({"session", "last_section", c.lastSection});
+    snprintf(buf, sizeof(buf), "%d", c.lastPage);
+    kv.push_back({"session", "last_page", buf});
+    kv.push_back({"session", "last_settings", c.lastSettings ? "true" : "false"});
+    snprintf(buf, sizeof(buf), "%.1f", c.fov);
+    kv.push_back({"demo", "fov", buf});
+    kv.push_back({"demo", "freeze", c.freeze ? "true" : "false"});
+    snprintf(buf, sizeof(buf), "%d", c.quality);
+    kv.push_back({"demo", "quality", buf});
+    snprintf(buf, sizeof(buf), "%ld", c.clicks);
+    kv.push_back({"demo", "demo_clicks", buf});
+    return kv;
+}
+
+// Creates every missing component of the target's parent (Documents\PBZ\PBZFM
+// on the first real save). Returns false when the parent is not a directory, so
+// the caller reports a failed write instead of silently trying another path.
+static bool EnsureParentDir(const std::wstring& file) {
+    const size_t sep = file.find_last_of(L"\\/");
+    if (sep == std::wstring::npos) return true;
+    const std::wstring dir = file.substr(0, sep);
+    for (size_t i = 1; i <= dir.size(); ++i) {
+        if (i != dir.size() && dir[i] != L'\\' && dir[i] != L'/') continue;
+        const std::wstring part = dir.substr(0, i);
+        if (part.size() == 2 && part[1] == L':') continue;   // drive root
+        if (GetFileAttributesW(part.c_str()) == INVALID_FILE_ATTRIBUTES)
+            CreateDirectoryW(part.c_str(), nullptr);
+    }
+    const DWORD attr = GetFileAttributesW(dir.c_str());
+    return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY) != 0;
+}
+
+// Overlays the keys the text names onto `c`; returns how many recognized keys
+// were applied (0 = the file held nothing usable). Non-finite numbers are reset
+// by SanitizeConfig() afterwards, never kept.
+static int ApplyIniText(const std::string& text, Config& c) {
+    if (text.empty()) return 0;
     std::wstring wide = Utf8ToWide(text);
     std::wstring section;
+    int applied = 0;
     size_t pos = 0;
     while (pos <= wide.size()) {
         size_t eol = wide.find(L'\n', pos);
@@ -66,95 +143,170 @@ bool Config::Load(const std::wstring& path) {
         if (key.empty()) continue;
         std::string k = WideToUtf8(key);
         if (section == L"framework") {
-            if (k == "language") language = WideToUtf8(val);
-            else if (k == "toggle_key") { UINT vk = VkFromName(val); if (vk) toggleVk = vk; }
-            else if (k == "input_mode") inputMode = WideToUtf8(val);
-            else if (k == "passthrough_keys") passthroughKeys = ChordsFromText(val);
-            else if (k == "passthrough_replay") passthroughReplay = (val == L"1" || _wcsicmp(val.c_str(), L"true") == 0);
+            if (k == "language") { c.language = WideToUtf8(val); ++applied; }
+            else if (k == "toggle_key") { UINT vk = Config::VkFromName(val); if (vk) { c.toggleVk = vk; ++applied; } }
+            else if (k == "input_mode") { c.inputMode = WideToUtf8(val); ++applied; }
+            else if (k == "passthrough_keys") { c.passthroughKeys = Config::ChordsFromText(val); ++applied; }
+            else if (k == "passthrough_replay") {
+                c.passthroughReplay = (val == L"1" || _wcsicmp(val.c_str(), L"true") == 0);
+                ++applied;
+            }
+            else if (k == "capture_exclude") {
+                c.captureExclude = (val == L"1" || _wcsicmp(val.c_str(), L"true") == 0);
+                ++applied;
+            }
         } else if (section == L"ui") {
-            if (k == "ui_scale") uiScale = (float)_wtof(val.c_str());
-            else if (k == "ui_opacity") uiOpacity = (float)_wtof(val.c_str());
-            else if (k == "theme") theme = WideToUtf8(val);
-            else if (k == "font_file") fontFile = WideToUtf8(val);
-            else if (k == "font_size") fontSize = (float)_wtof(val.c_str());
+            if (k == "ui_scale") { c.uiScale = (float)_wtof(val.c_str()); ++applied; }
+            else if (k == "ui_opacity") { c.uiOpacity = (float)_wtof(val.c_str()); ++applied; }
+            else if (k == "theme") { c.theme = WideToUtf8(val); ++applied; }
+            else if (k == "font_file") { c.fontFile = WideToUtf8(val); ++applied; }
+            else if (k == "font_size") { c.fontSize = (float)_wtof(val.c_str()); ++applied; }
             // panel_* are fractions of the game window's client area (0.7.0);
             // legacy 0.7.0-rc files hold absolute pixels - the menu adopts
             // those once (value > 2.0) and re-persists fractions.
-            else if (k == "panel_x") panelX = (float)_wtof(val.c_str());
-            else if (k == "panel_y") panelY = (float)_wtof(val.c_str());
-            else if (k == "panel_w") panelW = (float)_wtof(val.c_str());
-            else if (k == "panel_h") panelH = (float)_wtof(val.c_str());
+            else if (k == "panel_x") { c.panelX = (float)_wtof(val.c_str()); ++applied; }
+            else if (k == "panel_y") { c.panelY = (float)_wtof(val.c_str()); ++applied; }
+            else if (k == "panel_w") { c.panelW = (float)_wtof(val.c_str()); ++applied; }
+            else if (k == "panel_h") { c.panelH = (float)_wtof(val.c_str()); ++applied; }
         } else if (section == L"session") {
-            if (k == "last_section") lastSection = WideToUtf8(val);
-            else if (k == "last_page") lastPage = _wtoi(val.c_str());
-            else if (k == "last_settings") lastSettings = (val == L"1" || _wcsicmp(val.c_str(), L"true") == 0);
+            if (k == "last_section") { c.lastSection = WideToUtf8(val); ++applied; }
+            else if (k == "last_page") { c.lastPage = _wtoi(val.c_str()); ++applied; }
+            else if (k == "last_settings") {
+                c.lastSettings = (val == L"1" || _wcsicmp(val.c_str(), L"true") == 0);
+                ++applied;
+            }
         } else if (section == L"demo") {
-            if (k == "fov") fov = (float)_wtof(val.c_str());
-            else if (k == "freeze") freeze = (val == L"1" || _wcsicmp(val.c_str(), L"true") == 0);
-            else if (k == "quality") quality = _wtoi(val.c_str());
-            else if (k == "demo_clicks") clicks = wcstol(val.c_str(), nullptr, 10);
+            if (k == "fov") { c.fov = (float)_wtof(val.c_str()); ++applied; }
+            else if (k == "freeze") {
+                c.freeze = (val == L"1" || _wcsicmp(val.c_str(), L"true") == 0);
+                ++applied;
+            }
+            else if (k == "quality") { c.quality = _wtoi(val.c_str()); ++applied; }
+            else if (k == "demo_clicks") { c.clicks = wcstol(val.c_str(), nullptr, 10); ++applied; }
         }
     }
-    uiScale = std::clamp(uiScale, kUiScaleMin, kUiScaleMax);
-    uiOpacity = std::clamp(uiOpacity, 0.4f, 1.0f);
-    fontSize = std::clamp(fontSize, 14.0f, 26.0f);
-    quality = std::clamp(quality, 0, 3);
+    return applied;
+}
+
+// 0.7.6 review fix: NaN/Inf used to survive std::clamp (clamp passes them
+// through), which is exactly how a hand-edited ini produced a visible menu full
+// of NaN coordinates. Any non-finite value falls back to its compiled default
+// before the ranges are applied.
+static void SanitizeConfig(Config& c) {
+    const Config d;
+    if (!std::isfinite(c.uiScale)) c.uiScale = d.uiScale;
+    if (!std::isfinite(c.uiOpacity)) c.uiOpacity = d.uiOpacity;
+    if (!std::isfinite(c.fontSize)) c.fontSize = d.fontSize;
+    if (!std::isfinite(c.fov)) c.fov = d.fov;
+    if (!std::isfinite(c.panelX)) c.panelX = d.panelX;
+    if (!std::isfinite(c.panelY)) c.panelY = d.panelY;
+    if (!std::isfinite(c.panelW)) c.panelW = d.panelW;
+    if (!std::isfinite(c.panelH)) c.panelH = d.panelH;
+    c.uiScale = std::clamp(c.uiScale, kUiScaleMin, kUiScaleMax);
+    c.uiOpacity = std::clamp(c.uiOpacity, 0.4f, 1.0f);
+    c.fontSize = std::clamp(c.fontSize, 14.0f, 26.0f);
+    c.quality = std::clamp(c.quality, 0, 3);
     // 0.7.0: a half-written panel rect (any part missing/sentinel) is treated
     // as "never adjusted" wholesale, and a stray negative page index is dropped.
-    if (panelW <= 0.0f || panelH <= 0.0f || panelX < 0.0f || panelY < 0.0f) {
-        panelX = panelY = -1.0f;
-        panelW = panelH = 0.0f;
+    if (c.panelW <= 0.0f || c.panelH <= 0.0f || c.panelX < 0.0f || c.panelY < 0.0f) {
+        c.panelX = c.panelY = -1.0f;
+        c.panelW = c.panelH = 0.0f;
     }
-    if (lastPage < 0) lastPage = 0;
+    if (c.lastPage < 0) c.lastPage = 0;
+}
+
+bool Config::Load(const std::wstring& path) {
+    const std::string text = ReadFileText(path);
+    if (text.empty()) return false;
+    ApplyIniText(text, *this);
+    SanitizeConfig(*this);
     return true;
 }
 
-bool Config::Save(const std::wstring& path) const {
-    char buf[1024];
+bool Config::SaveDelta(const std::wstring& path, const Config& baseline) const {
+    if (path.empty()) return false;
+    const std::vector<Kv> mine = SerializeConfig(*this);
+    const std::vector<Kv> base = SerializeConfig(baseline);
+    if (mine.size() != base.size()) return false;   // serializer changed on one side only
     std::string out;
-    out += "; PBZ Menu Framework prototype config\n";
-    out += "\n[framework]\n";
-    out += "language = " + language + "\n";
-    // 方案 C：把输入后端写回 ini，并留一段注释让玩家知道这个开关存在。
-    out += "; input_mode: auto = 能用引擎输入就用引擎（不装全局钩子, 录屏/截图热键不受影响）\n";
-    out += ";            engine = 强制引擎模式(不可用会回退并记日志); os = 旧路径(全局钩子 + Raw Input 改指向)\n";
-    out += "input_mode = " + (inputMode.empty() ? std::string("auto") : inputMode) + "\n";
-    snprintf(buf, sizeof(buf), "toggle_key = %s\n", VkName(toggleVk));
-    out += buf;
-    std::string chords;
-    for (size_t i = 0; i < passthroughKeys.size(); ++i) {
-        if (i) chords += ", ";
-        chords += ChordToString(passthroughKeys[i]);
+    out += "; PBZ Framework Menu - user config (format 2)\n";
+    out += "; Only the settings that differ from the shipped template PBZFM.default.ini\n";
+    out += "; are stored here. Delete one line to fall back to that default; delete this\n";
+    out += "; whole file to restore the factory settings.\n";
+    out += "\n[meta]\nformat = 2\n";
+#ifdef PBZFM_VERSION_STR
+    out += "written_by = " PBZFM_VERSION_STR "\n";
+#endif
+    const char* section = nullptr;
+    for (size_t i = 0; i < mine.size(); ++i) {
+        if (mine[i].value == base[i].value) continue;
+        if (!section || strcmp(section, mine[i].section) != 0) {
+            section = mine[i].section;
+            out += "\n[";
+            out += section;
+            out += "]\n";
+        }
+        out += mine[i].key;
+        out += " = ";
+        out += mine[i].value;
+        out += "\n";
     }
-    out += "passthrough_keys = " + chords + "\n";
-    snprintf(buf, sizeof(buf), "passthrough_replay = %s\n", passthroughReplay ? "true" : "false");
-    out += buf;
-    out += "\n[ui]\n";
-    snprintf(buf, sizeof(buf), "ui_scale = %.2f\nui_opacity = %.2f\n", uiScale, uiOpacity);
-    out += buf;
-    out += "theme = " + theme + "\n";
-    // v0.7.0: font_file is the stem of a .ttf/.otf in <ModRoot>\fonts or
-    // Documents\PBZ\PBZFM\fonts ("" = system default); font_size is its base
-    // size in px. The panel rect is stored as fractions of the game window's
-    // client area and only once the panel was actually moved/resized.
-    out += "font_file = " + fontFile + "\n";
-    snprintf(buf, sizeof(buf), "font_size = %.0f\n", fontSize);
-    out += buf;
-    if (panelW > 0.0f && panelH > 0.0f && panelX >= 0.0f && panelY >= 0.0f) {
-        snprintf(buf, sizeof(buf), "panel_x = %.4f\npanel_y = %.4f\npanel_w = %.4f\npanel_h = %.4f\n",
-                 panelX, panelY, panelW, panelH);
-        out += buf;
-    }
-    out += "\n[session]\n";
-    out += "last_section = " + lastSection + "\n";
-    snprintf(buf, sizeof(buf), "last_page = %d\nlast_settings = %s\n",
-             lastPage, lastSettings ? "true" : "false");
-    out += buf;
-    out += "\n[demo]\n";
-    snprintf(buf, sizeof(buf), "fov = %.1f\nfreeze = %s\nquality = %d\ndemo_clicks = %ld\n",
-             fov, freeze ? "true" : "false", quality, clicks);
-    out += buf;
+    if (!EnsureParentDir(path)) return false;
     return WriteFileAtomic(path, out);
+}
+
+// Template first (defaults), then the user instance (only overridden keys). The
+// user instance wins key by key; a legacy 0.7.5 file is adopted only when no
+// user instance exists yet, and is then rewritten as a delta in Documents. The
+// legacy source is read-only - it is never modified or deleted.
+ConfigLayers LoadLayeredConfig(const std::wstring& templatePath, const std::wstring& userPath,
+                               const std::wstring& legacyPath, Config& effective, Config& baseline,
+                               bool writeMigration) {
+    ConfigLayers out;
+    out.templatePath = templatePath;
+    out.userPath = userPath;
+    baseline = Config{};
+    if (!templatePath.empty()) {
+        const std::string text = ReadFileText(templatePath);
+        if (!text.empty()) {
+            Config t;
+            if (ApplyIniText(text, t) > 0) {
+                SanitizeConfig(t);
+                baseline = t;
+                out.templateRead = true;
+            } else {
+                out.templateCorrupt = true;
+            }
+        }
+    }
+    effective = baseline;
+    std::wstring source;
+    if (!userPath.empty() && GetFileAttributesW(userPath.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        source = userPath;
+    } else if (!legacyPath.empty() && legacyPath != userPath &&
+               GetFileAttributesW(legacyPath.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        source = legacyPath;
+        out.migratedLegacy = true;
+        out.legacySource = legacyPath;
+    }
+    if (!source.empty()) {
+        const std::string text = ReadFileText(source);
+        if (!text.empty()) {
+            // A parseable file with zero overriding keys is a valid EMPTY delta,
+            // not a corrupt one: SaveDelta writes header+[meta] only when every
+            // value equals the template (a value changed and changed back, or a
+            // never-modified 0.7.5 ini migrating onto identical defaults). Flag
+            // it as corrupt and the boot log carries a spurious ERROR forever.
+            ApplyIniText(text, effective);
+            out.userRead = true;
+        } else {
+            out.userCorrupt = true;   // zero bytes: nothing readable at all
+        }
+        SanitizeConfig(effective);
+    }
+    if (writeMigration && out.migratedLegacy)
+        out.migrationSaved = effective.SaveDelta(userPath, baseline);
+    return out;
 }
 
 // "Alt+P, Alt+F1" -> two chords. Tokens are matched case-insensitively; an

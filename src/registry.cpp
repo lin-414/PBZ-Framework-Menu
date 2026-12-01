@@ -1,6 +1,7 @@
 #include "registry.h"
 #include "common.h"
 #include "schema.h"
+#include <atomic>
 #include <deque>
 #include <set>
 
@@ -35,6 +36,10 @@ struct QueuedHotkey {
 std::deque<QueuedHotkey> g_hotkeyQueue;
 constexpr size_t kMaxQueuedHotkeys = 32;
 bool g_hotkeyQueueWarned = false;
+// L-E: MatchHotkeysLocked runs inside the LL keyboard hook, so it must not log.
+// Orphan drops are counted here and reported by RegistryFlushQueuedHotkeys on
+// the render thread (the same deferral the queue-full warning uses).
+std::atomic<int> g_hotkeyOrphans{ 0 };
 // Down-edge bookkeeping shared by the hook queue path and the synchronous test
 // path (two threads), so it lives under g_hotkeyMtx.
 std::set<unsigned> g_hotkeyDown;
@@ -462,9 +467,11 @@ std::vector<QueuedHotkey> MatchHotkeysLocked(unsigned vk, unsigned mods) {
         // Review H5: a hot-unloaded mod's entry point no longer lives in any
         // loaded module - drop the entry instead of calling into unmapped code.
         // Checked only for a matched chord, so the common "no hotkey" path stays
-        // cheap and the hook thread never takes the registry lock.
+        // cheap. The hook thread never takes RegistryMutex (this path only holds
+        // g_hotkeyMtx), and it must not call Log either - L-E: count the drop and
+        // let RegistryFlushQueuedHotkeys report it from the render thread.
         if (!CallbackModuleAlive((uintptr_t)it->fn)) {
-            Log("[api] hotkey dropped (owner module unloaded): id=%d", it->id);
+            g_hotkeyOrphans.fetch_add(1, std::memory_order_relaxed);
             it = g_hotkeys.erase(it);
             continue;
         }
@@ -517,6 +524,12 @@ void RegistryFlushQueuedHotkeys() {
     // PBZFM API (registry/config locks are free at this point) but must be quick
     // and must never block: they delay the overlay's next frame. No ImGui widget
     // calls here - a frame is not active, so widgets would assert/crash.
+    // L-E: orphan drops were counted by the hook thread; this is the only place
+    // that writes the log line.
+    const int orphans = g_hotkeyOrphans.exchange(0, std::memory_order_relaxed);
+    if (orphans > 0)
+        Log("[api] hotkey dropped (owner module unloaded): %d entr%s", orphans,
+            orphans == 1 ? "y" : "ies");
     std::deque<QueuedHotkey> batch;
     {
         std::lock_guard<std::mutex> lock(g_hotkeyMtx);

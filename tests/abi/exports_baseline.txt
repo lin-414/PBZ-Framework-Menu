@@ -32,6 +32,7 @@ PBZFM_GetImGuiContext
 PBZFM_GetInt
 PBZFM_GetKey
 PBZFM_GetKeyMods
+PBZFM_GetLanguage
 PBZFM_GetLastSchemaItemRect
 PBZFM_GetSectionCount
 PBZFM_GetSectionNameUtf8

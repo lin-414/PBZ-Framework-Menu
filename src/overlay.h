@@ -18,10 +18,23 @@ bool EncodeOpaqueBgraPng(const unsigned char* bgra, int w, int h, std::vector<un
 // texture uploader creates its SRVs on it from the render thread.
 ID3D11Device* OverlayDevice();
 
+// Hook-thread fail-safe (input.cpp EmergencyDisarm): the render thread stopped
+// consuming input while the menu is open - restore raw input to the game and
+// stop swallowing. Never blocks (safe inside a low-level hook callback).
+void OverlayEmergencyInputRestore();
+
+// 0.8.3: apply/clear the opt-in capture exclusion on the live overlay window.
+// Called from the settings page (render thread). Never turns exclusion on while
+// the menu is hidden: NVIDIA Instant Replay must see a WDA_NONE window then.
+void OverlaySetCaptureExclusion(bool on);
+
 // Owns the DirectComposition overlay window, the private D3D11 device, the
 // ImGui context and the render loop. Runs entirely on its own thread and
 // never touches the game's swap chain (frame-generation safe).
-bool OverlayStart(GameWindow* gw, Config* cfg, I18n* i18n, const std::wstring& iniPath);
+// `iniPath` is the writable user instance (Documents\PBZ\PBZFM\PBZFM.ini) and
+// `cfgBase` the template baseline both must outlive the overlay.
+bool OverlayStart(GameWindow* gw, Config* cfg, I18n* i18n, const std::wstring& iniPath,
+                  const Config* cfgBase);
 // Joins the render thread, then restores the game's WndProc. Returns false when
 // either step could not be guaranteed (see the log for the explicit error).
 bool OverlayStop();

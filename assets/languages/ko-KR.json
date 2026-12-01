@@ -5,7 +5,7 @@
   "screenshot": "화면 캡처",
   "shot_saved": "Screenshots 폴더에 저장했습니다",
   "passthrough": "스크린샷 도구 직통 키",
-  "passthrough_hint": "메뉴가 열려 있는 동안 이 키를 누르면 첫 입력으로 입력 빌려쓰기가 열리고(화면 변화 없음), 두 번째 입력이 PixPin/NVIDIA 에 전달되어 정상 캡처됩니다(카메라는 정지 유지). PBZFM.ini [framework] passthrough_keys 에 쉼표로 구분해 지정(예: Ctrl+P, Alt+F1)",
+  "passthrough_hint": "메뉴가 열려 있는 동안 이 키를 누르면 첫 입력으로 입력 빌려쓰기가 열리고(화면 변화 없음), 두 번째 입력이 PixPin/NVIDIA 에 전달되어 정상 캡처됩니다(카메라는 정지 유지). 프레임워크 설정 페이지(또는 Documents\\PBZ\\PBZFM\\PBZFM.ini 의 [framework] passthrough_keys)에서 쉼표로 구분해 지정(예: Ctrl+P, Alt+F1)",
   "passthrough_add": "조합 추가",
   "passthrough_edit_tip": "클릭한 뒤 새 조합을 누르세요(Ctrl/Shift/Alt 가능, Win 미지원)",
   "passthrough_del_tip": "삭제",
@@ -16,6 +16,7 @@
   "sec_demo": "데모 설정",
   "sec_keys": "키 설정",
   "language": "언어",
+  "lang_auto": "시스템 설정 따르기",
   "ui_scale": "UI 배율",
   "ui_opacity": "불투명도",
   "fov": "시야각 (FOV)",
@@ -30,6 +31,7 @@
   "save": "설정 저장",
   "close_menu": "메뉴 닫기 (Esc)",
   "saved": "PBZFM.ini에 저장했습니다",
+  "save_failed": "저장 실패: 설정 폴더(Documents\\PBZ\\PBZFM)에 쓸 수 없습니다. 이번 실행 중에는 적용되지만 재시작하면 사라집니다",
   "theme": "테마",
   "theme_builtin": "먹과 금",
   "select_hint": "왼쪽에서 카테고리를 선택하세요",
@@ -44,5 +46,7 @@
   "font": "글꼴",
   "font_system": "시스템 기본값",
   "font_size": "글꼴 크기",
+  "capture_exclude": "메뉴 캡처 숨기기",
+  "capture_exclude_hint": "켜면 OBS/스크린샷에 메뉴가 보이지 않지만, NVIDIA 즉시 재생은 보호된 창을 감지하면 자동으로 꺼집니다. 즉시 재생을 사용할 때는 기본값(끔)을 유지하세요.",
   "font_dir_hint": ".ttf/.otf 파일을 게임 fonts 폴더 또는 Documents\\PBZ\\PBZFM\\fonts에 넣으세요"
 }

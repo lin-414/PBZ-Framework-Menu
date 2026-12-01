@@ -42,9 +42,13 @@ std::atomic<void*> g_gameHwnd{ nullptr };
 std::atomic<int>  g_inputReset{ 0 };
 
 #ifndef PBZFM_VERSION_STR
-#define PBZFM_VERSION_STR "0.7.0"
+#define PBZFM_VERSION_STR "0.8.3"
 #endif
 const char* const kVersion = PBZFM_VERSION_STR;
+
+// 0.8.0: exposed through common.h so api.cpp can answer PBZFM_GetLanguage().
+// Same single-writer contract as before (init thread Load, render thread switch).
+I18n g_i18n;
 
 namespace {
 
@@ -112,7 +116,9 @@ std::wstring Utf8ToWide(const std::string& u) {
 
 // Statics referenced by the render thread for the whole process lifetime.
 Config g_cfg;
-I18n g_i18n;
+// 0.7.6: the template's effective values - the baseline the user instance is a
+// delta against, and the reference every save compares with.
+Config g_cfgBase;
 GameWindow g_gw;
 
 DWORD WINAPI InitThreadProc(LPVOID) {
@@ -129,30 +135,45 @@ DWORD WINAPI InitThreadProc(LPVOID) {
         return 0;
     }
 
-    // 0.7.0: distribution vs user state. The mod folder is what the mod
-    // manager (Vortex) deploys and watches - any runtime write there trips
-    // "modified outside Vortex", and a re-deploy restores the original bytes,
-    // silently wiping the settings. The factory ini stays in the mod folder
-    // READ-ONLY; the writable copy lives in <Documents>\PBZ\PBZFM and is the
-    // only config file this module ever saves to.
-    const std::wstring distIni = RootFile(L"PBZFM.ini");
-    const std::wstring userIni = UserStateFile(L"PBZFM.ini");
-    if (g_cfg.Load(distIni)) {
-        Log("factory config loaded (read-only): %ls", distIni.c_str());
+    // 0.7.6: three roles, one write target.
+    //   template  <ModRoot>\PBZFM.default.ini   shipped, READ-ONLY defaults
+    //   user      Documents\PBZ\PBZFM\PBZFM.ini  the ONLY file we ever write
+    //   legacy    <ModRoot>\PBZFM.ini           0.7.5's instance, adopted once
+    // Startup takes the template values and overlays the user delta, so a
+    // template update reaches every key the player never changed. Nothing is
+    // written until the player actually changes a setting (or 0.7.5 values are
+    // migrated into the new location).
+    const std::wstring templateIni = ConfigTemplatePath();
+    const std::wstring userIni = ConfigUserIniPath();
+    const std::wstring legacyIni = LegacyModConfigIniPath();
+    const ConfigLayers layers =
+        LoadLayeredConfig(templateIni, userIni, legacyIni, g_cfg, g_cfgBase, true);
+    if (layers.templateRead) {
+        Log("config template: %ls", templateIni.c_str());
+    } else if (layers.templateCorrupt) {
+        Log("ERROR: config template unreadable (%ls) - compiled defaults are the baseline",
+            templateIni.c_str());
     } else {
-        Log("no factory config (%ls) - compiled defaults in use", distIni.c_str());
+        Log("config template missing (%ls) - compiled defaults are the baseline",
+            templateIni.c_str());
     }
-    if (userIni != distIni) {   // equal = Documents fallback to the mod root (see paths.cpp)
-        if (g_cfg.Load(userIni)) {
-            Log("user config loaded: %ls", userIni.c_str());
-        } else if (g_cfg.Save(userIni)) {
-            // First run on the 0.7.0 layout (or a fresh install): seed the
-            // user file from the factory/compiled state so existing values
-            // migrate once. From now on saves never touch the mod folder.
-            Log("user config seeded: %ls", userIni.c_str());
+    if (layers.migratedLegacy) {
+        if (layers.migrationSaved) {
+            Log("migrated legacy config %ls -> %ls (delta written, source left untouched)",
+                legacyIni.c_str(), userIni.c_str());
         } else {
-            Log("ERROR: user config seed failed: %ls - the next menu save retries", userIni.c_str());
+            Log("ERROR: migrated legacy config %ls could not be written to %ls - "
+                "this run keeps the values in memory only",
+                legacyIni.c_str(), userIni.c_str());
         }
+    } else if (layers.userRead) {
+        Log("config user instance: %ls", userIni.c_str());
+    } else if (layers.userCorrupt) {
+        Log("ERROR: config user instance unreadable (%ls) - template defaults in use",
+            userIni.c_str());
+    } else {
+        Log("no config instance (%ls) - template defaults in use, nothing written yet",
+            userIni.c_str());
     }
     g_toggleVk.store(g_cfg.toggleVk, std::memory_order_relaxed);
     // Published before InputStart: the hook thread reads the chord list from
@@ -166,7 +187,7 @@ DWORD WINAPI InitThreadProc(LPVOID) {
     // 或本构建没编引擎后端）则回退到旧路径，行为与 0.5.x 一致。
     const bool engineInput = EnginePortInit(InputModeFromString(g_cfg.inputMode.c_str()));
 
-    if (!OverlayStart(&g_gw, &g_cfg, &g_i18n, userIni)) {
+    if (!OverlayStart(&g_gw, &g_cfg, &g_i18n, userIni, &g_cfgBase)) {
         Log("overlay failed to start - module dormant (see earlier log lines)");
         // B2: a failed init must not leave the game window subclassed for the
         // rest of the session. OverlayStop() is safe here (its thread handle

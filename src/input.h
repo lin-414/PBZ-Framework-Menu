@@ -30,11 +30,16 @@ bool InputStop();
 void InputRehook();  // unhook + rehook on the hook thread (front of chain)
 
 struct InputEvent {
-    enum Type { Key, Btn, Wheel, Move } type;
+    enum Type { Key, Btn, Wheel, Move, Char } type;
     int   key;              // ImGuiKey (Key) or mouse button index (Btn)
     bool  down;
     float wx, wy;           // Wheel: wheel deltas in ImGui wheel units.
                             // Move: absolute screen position.
+    // Char: 1-2 UTF-16 code units (surrogate pair), wch[n] == 0 terminates.
+    // The hook eats every key before the IME ever sees it, so the menu
+    // translates printable strokes itself (layout-level characters); the IME
+    // composition path does not exist by design (see ARCHITECTURE.md).
+    wchar_t wch[2];
 };
 
 bool InputPop(InputEvent* out);   // render thread consumes the queue
@@ -55,6 +60,11 @@ void InputClearPendingMoves();
 void InputSetPassthrough(const std::vector<HotkeyChord>& chords, bool replay);
 bool InputPassthroughActive();   // test-only probe: is the borrow window open?
 
+// VK -> layout characters for the menu's own text channel (framework_test).
+// mods: bit0 ctrl bit1 shift (the hook's tracked state). Ctrl produces control
+// characters, not text, so it maps to zero. Returns 0-2 code units written.
+int VkToChars(UINT vk, UINT scanCode, unsigned mods, wchar_t out[2]);
+
 // Test-only: enqueue a synthetic event as if the hook had produced it. The
 // host test drives the menu through this when the live desktop cannot
 // guarantee an uncontended input stream (a human moving the real mouse
@@ -70,5 +80,15 @@ void InputPushKeyVk(unsigned vk, bool down);      // VK -> ImGuiKey；映射不�
 void InputPushMouseButton(int button, bool down); // 0=左 1=右 2=中 3/4=侧键
 void InputPushWheel(float dy);                    // ImGui 滚轮单位
 void InputPushMoveScreen(int screenX, int screenY);
+void InputPushCharWchar(wchar_t c);               // WM_CHAR 单元（引擎模式文本通道）
+
+// ---- 渲染线程心跳 + 钩子侧熔断 ---------------------------------------------
+// 菜单打开时 LL 钩子吞掉全部键鼠，唯一能解除吞食的是渲染线程（消费队列、处理
+// F8/Esc）。若渲染线程死掉或卡死（模组 OnMenuEvent / 页面回调 / 字体重建…），
+// 旧代码会把用户的键鼠永久吞死，只能强杀游戏。心跳要求渲染线程在菜单打开期间
+// 每帧确认"输入已被消费"；钩子侧发现过期即强制恢复 Raw Input 并停止吞食，
+// 宁可留下冻结的画面（可按 F8 恢复正常），也不搁浅整台机器。
+void InputArmHeartbeat();    // SetVisible(true) 时调用：给第一帧 2s 宽限
+void InputPumpHeartbeat();   // RenderFrame 每帧输入消费完成后调用
 
 } // namespace pbzfm

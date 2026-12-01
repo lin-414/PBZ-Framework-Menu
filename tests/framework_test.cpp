@@ -6,15 +6,18 @@
 #include <windows.h>
 
 #include <imgui.h>
+#include <imgui_internal.h>   // ImGuiContext (CreateContext/DestroyContext)
 
 #include "common.h"
 #include "config.h"
 #include "engine_port.h"
+#include "i18n.h"
 #include "input.h"
 #include "paths.h"
 #include "pbzfm.h"
 #include "registry.h"
 #include "texture_slots.h"
+#include "widgets.h"
 
 #include <atomic>
 #include <cstdio>
@@ -447,6 +450,35 @@ void TestInputQueueEviction() {
     InputResetDropStats();
 }
 
+// 菜单文本通道：钩子把按键吞在输入法之前，菜单要自己产出布局字符（等价于
+// imgui_impl_win32 转发 WM_CHAR），否则 InputText 永远收不到键入、输入法也
+// 切不到英文。锁死 VK->字符 的基本语义与队列路径。
+void TestTextChannel() {
+    using namespace pbzfm;
+
+    wchar_t out[2]{};
+    // 字母：无修饰 -> 小写，Shift -> 大写（布局为系统默认/中文拼音时同样成立）。
+    CHECK(VkToChars('A', 0x1E, 0, out) == 1 && out[0] == L'a');
+    CHECK(VkToChars('A', 0x1E, 0x2u, out) == 1 && out[0] == L'A');
+    // Shift+1 -> 产出一个非 '1' 的符号（US/拼音布局都是 '!'）。
+    CHECK(VkToChars('1', 0x02, 0x2u, out) == 1 && out[0] != L'1');
+    // Ctrl 是快捷键语义，不是文本。
+    CHECK(VkToChars('A', 0x1E, 0x1u, out) == 0);
+    // Esc/Enter 产出控制字符，必须被丢弃（走 Key 事件）。
+    CHECK(VkToChars(VK_ESCAPE, 0x01, 0, out) == 0);
+    CHECK(VkToChars(VK_RETURN, 0x1C, 0, out) == 0);
+    // 空格是合法文本。
+    CHECK(VkToChars(VK_SPACE, 0x39, 0, out) == 1 && out[0] == L' ');
+
+    // 队列路径：InputPushCharWchar 产出 Char 事件，控制字符被拒。
+    InputEvent e{};
+    while (InputPop(&e)) {}
+    InputPushCharWchar(L'x');
+    CHECK(InputPop(&e) && e.type == InputEvent::Char && e.wch[0] == L'x' && e.wch[1] == 0);
+    InputPushCharWchar(L'\t');
+    CHECK(!InputPop(&e));
+}
+
 // 方案 C：后端策略是纯判定，必须在单测里锁死——它决定「装不装全局钩子」，
 // 判错一次就会把系统输入流重新污染回去。
 void TestInputBackendPolicy() {
@@ -495,7 +527,8 @@ void TestInputModeConfig() {
 
     pbzfm::Config def;
     CHECK(def.inputMode == "auto");
-    CHECK(def.Save(path));
+    CHECK(!def.captureExclude);
+    CHECK(def.SaveDelta(path, pbzfm::Config{}));
     {
         pbzfm::Config back;
         CHECK(back.Load(path));
@@ -503,12 +536,24 @@ void TestInputModeConfig() {
     }
 
     // 磁盘上写成 engine 后必须读回 engine。
-    const std::string text = "; cfg\n\n[framework]\ninput_mode = engine\ntoggle_key = F8\n";
+    const std::string text = "; cfg\n\n[framework]\ninput_mode = engine\ntoggle_key = F8\ncapture_exclude = true\n";
     CHECK(pbzfm::WriteFileAtomic(path, text));
     {
         pbzfm::Config back;
         CHECK(back.Load(path));
         CHECK(back.inputMode == "engine");
+        CHECK(back.captureExclude);
+    }
+
+    // 0.8.3: the opt-in capture-exclusion flag round-trips through the delta
+    // writer too (default false, so a fresh config carries no key).
+    pbzfm::Config on;
+    on.captureExclude = true;
+    CHECK(on.SaveDelta(path, pbzfm::Config{}));
+    {
+        pbzfm::Config back;
+        CHECK(back.Load(path));
+        CHECK(back.captureExclude);
     }
     DeleteFileW(path.c_str());
 }
@@ -529,7 +574,7 @@ void TestUiSessionConfig() {
     live.lastSection = "PBZPhotoMode/LOOK";
     live.lastPage = 1;
     live.lastSettings = false;
-    CHECK(live.Save(ini));
+    CHECK(live.SaveDelta(ini, pbzfm::Config{}));
     {
         pbzfm::Config back;
         CHECK(back.Load(ini));
@@ -546,7 +591,7 @@ void TestUiSessionConfig() {
     pbzfm::Config live2;
     live2.panelX = 0.02f; live2.panelY = 0.03f; live2.panelW = 0.80f; live2.panelH = 0.60f;
     live2.lastSettings = true;
-    CHECK(live2.Save(ini));
+    CHECK(live2.SaveDelta(ini, pbzfm::Config{}));
     {
         pbzfm::Config back;
         CHECK(back.Load(ini));
@@ -575,13 +620,14 @@ void TestUiSessionConfig() {
         CHECK(back.lastPage == 0);
     }
 
-    // never-adjusted config: no panel keys in the file, empty session section
+    // never-adjusted config: a delta of nothing carries no panel keys and no
+    // [session] section at all (0.7.6 stores only non-default keys).
     DeleteFileW(ini.c_str());
     pbzfm::Config fresh;
-    CHECK(fresh.Save(ini));
+    CHECK(fresh.SaveDelta(ini, pbzfm::Config{}));
     const std::string clean = ReadUtf8(ini);
     CHECK(clean.find("panel_x") == std::string::npos);
-    CHECK(clean.find("[session]") != std::string::npos);
+    CHECK(clean.find("[session]") == std::string::npos);
     DeleteFileW(ini.c_str());
 }
 
@@ -684,6 +730,457 @@ void TestIgnoreLockTracker() {
     CHECK(look.LayersToRelease() == 1);
 }
 
+// 语言默认 auto = 跟随 Windows 显示语言。映射是纯函数（不碰 WinAPI），
+// 这里锁死映射表、auto 的容错解析，以及"配置值原样保留、不回写具体标签"。
+void TestSystemLanguageMapping() {
+    using namespace pbzfm;
+
+    // 主语言 ID -> 支持标签；中文只有一份包，繁体/香港也落 zh-CN
+    CHECK(std::string(MapSystemLangToSupported(0x04)) == "zh-CN");
+    CHECK(std::string(MapSystemLangToSupported(0x09)) == "en-US");
+    CHECK(std::string(MapSystemLangToSupported(0x11)) == "ja-JP");
+    CHECK(std::string(MapSystemLangToSupported(0x12)) == "ko-KR");
+    // 没有语言包的语言回退英文（不是中文）
+    CHECK(std::string(MapSystemLangToSupported(0x07)) == "en-US");   // 德
+    CHECK(std::string(MapSystemLangToSupported(0x19)) == "en-US");   // 俄
+    CHECK(std::string(MapSystemLangToSupported(0x0C)) == "en-US");   // 法
+    CHECK(std::string(MapSystemLangToSupported(0x00)) == "en-US");   // LANG_NEUTRAL
+
+    // 完整 LANGID：内部取 PRIMARYLANGID
+    CHECK(std::string(MapLangIdToSupported(0x0804)) == "zh-CN");     // zh-CN
+    CHECK(std::string(MapLangIdToSupported(0x0404)) == "zh-CN");     // zh-TW
+    CHECK(std::string(MapLangIdToSupported(0x0C04)) == "zh-CN");     // zh-HK
+    CHECK(std::string(MapLangIdToSupported(0x0409)) == "en-US");
+    CHECK(std::string(MapLangIdToSupported(0x0411)) == "ja-JP");
+    CHECK(std::string(MapLangIdToSupported(0x0412)) == "ko-KR");
+    // GetUserDefaultUILanguage() 返回 0 的异常：按"不受支持"回退 en-US
+    CHECK(std::string(MapLangIdToSupported(0)) == "en-US");
+
+    // "auto" 判定：大小写不敏感 + 容忍首尾空白
+    CHECK(IsAutoLanguage("auto"));
+    CHECK(IsAutoLanguage("AUTO"));
+    CHECK(IsAutoLanguage("  Auto\t"));
+    CHECK(!IsAutoLanguage("automatic"));
+    CHECK(!IsAutoLanguage(""));
+    CHECK(!IsAutoLanguage("zh-CN"));
+
+    // 同一系统语言下，auto 的解析结果与显式标签一致
+    CHECK(std::string(MapLangIdToSupported(0x0804)) == std::string("zh-CN"));
+    CHECK(std::string(MapLangIdToSupported(0x0411)) == std::string("ja-JP"));
+
+    // 包装层与纯映射一致（不假设本机具体是哪种语言）
+    WORD primary = 0;
+    const char* sysTag = SystemLanguageTag(&primary);
+    CHECK(std::string(sysTag) == std::string(MapLangIdToSupported(::GetUserDefaultUILanguage())));
+
+    // auto 加载后 current_ 落成具体标签（不是 "auto"）
+    I18n autoI18n;
+    CHECK(autoI18n.Load(L"no-such-languages-dir", L"auto"));
+    CHECK(std::string(autoI18n.Current()) == std::string(sysTag));
+
+    // 默认值 + 配置原值不回写
+    CHECK(Config().language == "auto");
+    const std::wstring ini = RootFile(L"data\\auto_lang_test.ini");
+    CHECK(WriteFileAtomic(ini, "[framework]\nlanguage =  AUTO  \n"));
+    {
+        Config c;
+        CHECK(c.Load(ini));
+        CHECK(c.language == "AUTO");                 // 只去首尾空白，保留玩家写法
+        CHECK(IsAutoLanguage(c.language.c_str()));
+        CHECK(c.SaveDelta(ini, Config{}));   // 0.7.6: delta against the defaults
+        Config again;
+        CHECK(again.Load(ini));
+        CHECK(IsAutoLanguage(again.language.c_str()));   // 保存后仍是 auto
+    }
+    // 显式标签原样保留，不进入 auto 分支
+    CHECK(WriteFileAtomic(ini, "[framework]\nlanguage = ja-JP\n"));
+    {
+        Config c;
+        CHECK(c.Load(ini));
+        CHECK(c.language == "ja-JP");
+        CHECK(!IsAutoLanguage(c.language.c_str()));
+    }
+    DeleteFileW(ini.c_str());
+}
+
+// ---- 0.7.6: config is a read-only template + a writable Documents delta ----
+// migration of 0.7.5's mod-folder ini. These assertions are the contract the
+// overlay's save path relies on: a key the player never touched follows the
+// template, an overridden key always wins, a migrated instance lands as a delta
+// while its source stays byte-identical, a refused write is reportable, and a
+// NaN/Inf value can never reach the layout.
+// Each run uses a fresh subdirectory so the assertions never depend on a
+// previous run's leftovers surviving deletion.
+void TestConfigLayers() {
+    using namespace pbzfm;
+    CHECK(ConfigTemplatePath() == RootFile(L"PBZFM.default.ini"));
+    CHECK(LegacyModConfigIniPath() == RootFile(L"PBZFM.ini"));
+    // Both paths are pure strings: probing them must not create Documents\PBZ.
+    CHECK(ConfigUserIniPath().find(L"PBZFM.ini") != std::wstring::npos);
+    CHECK(ConfigUserIniPath() != ConfigTemplatePath());
+
+    wchar_t uniq[64]{};
+    swprintf_s(uniq, L"cfg_%lu_%llu", GetCurrentProcessId(),
+               (unsigned long long)GetTickCount64());
+    const std::wstring root = ModRoot() + L"\\" + uniq;
+    CHECK(CreateDirectoryW(root.c_str(), nullptr) != FALSE);
+    const std::wstring tmpl = root + L"\\PBZFM.default.ini";
+    const std::wstring user = root + L"\\user\\PBZFM.ini";
+    const std::wstring legacy = root + L"\\PBZFM.ini";
+    // WriteFileAtomic does not create parents; the save path does.
+    CHECK(CreateDirectoryW((root + L"\\user").c_str(), nullptr) != FALSE);
+
+    // 1) a key the template gained reaches the player: the user delta has no
+    //    line for it, so the template value is what runs.
+    CHECK(WriteFileAtomic(tmpl, "[framework]\ntoggle_key = F8\n[ui]\nui_opacity = 0.80\n"));
+    CHECK(WriteFileAtomic(user, "[meta]\nformat = 2\n\n[ui]\nui_scale = 1.25\n"));
+    {
+        Config eff, base;
+        const ConfigLayers L = LoadLayeredConfig(tmpl, user, legacy, eff, base, false);
+        CHECK(L.templateRead && L.userRead && !L.migratedLegacy);
+        CHECK(eff.uiOpacity == 0.80f);   // new template key, never overridden
+        CHECK(eff.uiScale == 1.25f);     // the player's own value still wins
+        CHECK(base.uiOpacity == 0.80f);  // the baseline is the template
+        CHECK(base.uiScale == 1.0f);
+    }
+
+    // 2) an adjusted template default reaches every key the player never touched
+    //    and leaves the overridden one alone.
+    CHECK(WriteFileAtomic(tmpl, "[ui]\nui_scale = 1.30\nui_opacity = 0.70\n"));
+    {
+        Config eff, base;
+        LoadLayeredConfig(tmpl, user, legacy, eff, base, false);
+        CHECK(eff.uiOpacity == 0.70f);   // follows the new template default
+        CHECK(eff.uiScale == 1.25f);     // the player changed this one
+    }
+
+    // 3) 0.7.5's mod-folder ini is adopted as the user instance and rewritten as
+    //    a delta at the user path; the source is read-only (bytes + mtime).
+    //    A separate user directory keeps "no user instance yet" true here.
+    const std::wstring migUser = root + L"\\migrate\\PBZFM.ini";
+    const std::string legacyText =
+        "[framework]\ntoggle_key = F9\n[ui]\nui_scale = 1.25\n";
+    CHECK(WriteFileAtomic(legacy, legacyText));
+    WIN32_FILE_ATTRIBUTE_DATA legacyAttrBefore{};
+    CHECK(GetFileAttributesExW(legacy.c_str(), GetFileExInfoStandard, &legacyAttrBefore) != FALSE);
+    {
+        Config eff, base;
+        const ConfigLayers L = LoadLayeredConfig(tmpl, migUser, legacy, eff, base, true);
+        CHECK(L.migratedLegacy && L.migrationSaved);
+        CHECK(L.legacySource == legacy);
+        CHECK(eff.toggleVk == VK_F9);   // migrated 0.7.5 value
+        CHECK(eff.uiScale == 1.25f);
+        const std::string delta = ReadUtf8(migUser);
+        CHECK(delta.find("[meta]") != std::string::npos);
+        CHECK(delta.find("format = 2") != std::string::npos);
+        CHECK(delta.find("toggle_key = F9") != std::string::npos);
+        CHECK(delta.find("ui_scale = 1.25") != std::string::npos);
+        // ui_opacity equals the template value -> it must NOT be in the delta
+        CHECK(delta.find("ui_opacity") == std::string::npos);
+        // the migration source was only read
+        CHECK(ReadUtf8(legacy) == legacyText);
+        WIN32_FILE_ATTRIBUTE_DATA after{};
+        CHECK(GetFileAttributesExW(legacy.c_str(), GetFileExInfoStandard, &after) != FALSE);
+        CHECK(after.ftLastWriteTime.dwLowDateTime == legacyAttrBefore.ftLastWriteTime.dwLowDateTime);
+        CHECK(after.ftLastWriteTime.dwHighDateTime == legacyAttrBefore.ftLastWriteTime.dwHighDateTime);
+        CHECK(after.nFileSizeLow == legacyAttrBefore.nFileSizeLow);
+    }
+
+    // 4) a write that cannot land returns false (a file squats on the parent
+    //    path), so the overlay prints ERROR and skips "saved".
+    {
+        const std::wstring blocker = root + L"\\blocked";
+        CHECK(WriteFileAtomic(blocker, "x"));
+        Config c;
+        CHECK(!c.SaveDelta(blocker + L"\\PBZFM.ini", Config{}));
+    }
+
+    // 5) NaN/Inf in the instance falls back to the compiled default instead of
+    //    poisoning the layout (they used to pass straight through std::clamp).
+    {
+        const std::wstring nanIni = root + L"\\nan\\PBZFM.ini";
+        CHECK(CreateDirectoryW((root + L"\\nan").c_str(), nullptr) != FALSE);
+        CHECK(WriteFileAtomic(nanIni,
+                              "[ui]\nui_scale = nan\nui_opacity = 1e999\nfont_size = -1e999\n"
+                              "panel_x = nan\npanel_y = 1e999\npanel_w = nan\npanel_h = inf\n"
+                              "[demo]\nfov = nan\n"));
+        Config c;
+        CHECK(c.Load(nanIni));
+        CHECK(c.uiScale == 1.0f);
+        CHECK(c.uiOpacity == 0.94f);
+        CHECK(c.fontSize == 18.0f);
+        CHECK(c.fov == 90.0f);
+        CHECK(c.panelX == -1.0f && c.panelY == -1.0f && c.panelW == 0.0f && c.panelH == 0.0f);
+    }
+
+    // 6) a header-only delta is a valid EMPTY instance, not a corrupt one.
+    //    SaveDelta writes exactly that when every value equals the template
+    //    (a setting changed and changed back, or a never-modified 0.7.5 ini
+    //    migrating onto identical defaults) - flagging it as corrupt logged a
+    //    spurious "user instance unreadable" ERROR on every boot (review fix,
+    //    2026-11-22). EnsureParentDir must also create the parent here: the
+    //    delta's directory does not exist yet.
+    {
+        const std::wstring emptyUser = root + L"\\empty\\PBZFM.ini";
+        Config c;
+        CHECK(c.SaveDelta(emptyUser, Config{}));   // nothing differs -> header only
+        Config eff, base;
+        const ConfigLayers L = LoadLayeredConfig(tmpl, emptyUser, legacy, eff, base, false);
+        CHECK(L.userRead && !L.userCorrupt && !L.migratedLegacy);
+    }
+}
+
+// ---- L4: the 32-slot section-rect table rejects out-of-range indices ----
+// The automation export (PBZFM_GetSectionRect) reads this table by index while
+// the render thread fills it. An index past the end must be dropped - it is
+// logged once by the implementation - instead of writing out of bounds or
+// inflating the reported count with phantom zero rects.
+void TestSectionRects() {
+    using namespace pbzfm;
+    float rect[4] = { 10.0f, 20.0f, 30.0f, 40.0f };
+    float out[4] = { 0, 0, 0, 0 };
+
+    RegistryResetSectionRects();
+    CHECK(RegistryGetSectionRect(0, out) == 0);       // nothing recorded yet
+
+    RegistryRecordSectionRect(0, rect);
+    CHECK(RegistryGetSectionRect(0, out) == 1);
+    CHECK(out[0] == 10.0f && out[1] == 20.0f && out[2] == 30.0f && out[3] == 40.0f);
+    CHECK(RegistryGetSectionRect(1, out) == 0);       // count is not inflated
+
+    float last[4] = { 1.0f, 2.0f, 3.0f, 4.0f };
+    RegistryRecordSectionRect(31, last);              // last valid slot
+    CHECK(RegistryGetSectionRect(31, out) == 1);
+    CHECK(out[0] == 1.0f && out[3] == 4.0f);
+
+    // Out of range: refused without touching the table or the count.
+    RegistryRecordSectionRect(32, rect);
+    CHECK(RegistryGetSectionRect(32, out) == 0);
+    RegistryRecordSectionRect(-1, rect);
+    CHECK(RegistryGetSectionRect(-1, out) == 0);
+    CHECK(RegistryGetSectionRect(31, out) == 1 && out[0] == 1.0f);
+
+    // Reset drops the whole table, including the last slot.
+    RegistryResetSectionRects();
+    CHECK(RegistryGetSectionRect(31, out) == 0);
+}
+
+// ---- 0.8.0: PBZFM_GetLanguage reports the resolved tag, never "auto" ----
+// Client mods poll this export to follow the menu language, so it must be safe
+// before the framework loads a table (defaults to en-US), must return one of the
+// four shipped tags for language=auto, and must agree with I18n::Current() -
+// the same table the menu itself renders from.
+void TestLanguageExport() {
+    using namespace pbzfm;
+    // Embedded tables load even when the languages dir does not exist.
+    const std::wstring dir = ModRoot() + L"\\missing-languages";
+
+    // Never NULL/empty/auto before Load() - the member starts at en-US.
+    CHECK(PBZFM_GetLanguage() != nullptr);
+    CHECK(PBZFM_GetLanguage()[0] != '\0');
+    CHECK(std::strcmp(PBZFM_GetLanguage(), "en-US") == 0);
+
+    // Explicit tag.
+    CHECK(g_i18n.Load(dir, L"ja-JP"));
+    CHECK(std::strcmp(g_i18n.Current(), "ja-JP") == 0);
+    CHECK(std::strcmp(PBZFM_GetLanguage(), g_i18n.Current()) == 0);
+
+    // language=auto resolves to a concrete tag - the export never echoes "auto".
+    CHECK(g_i18n.Load(dir, L"auto"));
+    const char* tag = PBZFM_GetLanguage();
+    CHECK(tag != nullptr && tag[0] != '\0');
+    CHECK(std::strcmp(tag, "auto") != 0);
+    CHECK(std::strcmp(tag, g_i18n.Current()) == 0);
+    int n = 0;
+    const char* const* known = I18n::KnownLanguages(&n);
+    bool knownTag = false;
+    for (int i = 0; i < n; ++i) {
+        if (std::strcmp(tag, known[i]) == 0) knownTag = true;
+    }
+    CHECK(knownTag);
+
+    // L-C: an unsupported tag falls back to en-US, and the export reports that.
+    CHECK(g_i18n.Load(dir, L"fr-FR"));
+    CHECK(std::strcmp(PBZFM_GetLanguage(), "en-US") == 0);
+}
+
+// ---- Plan A (2026-11-12): Ctrl+click slider -> stock in-place text field ----
+// api.cpp/schema.cpp call widgets::Slider* every frame, so the whole Ctrl+click
+// interaction is drivable device-free: a bare ImGui context, mouse/key/char
+// events pushed through ImGuiIO, and assertions on the observable outcome
+// (value, io.WantTextInput, and IsItemDeactivatedAfterEdit - the marker the
+// schema callers turn into cfg.FireChange()).
+struct SliderProbe {
+    float v = 50.0f;
+    bool changed = false;
+    bool commit = false;
+    bool itemActive = false;
+    bool hovered = false;
+    float nextY = 0.0f;                        // y of the row below the slider
+    ImVec2 rmin{ 0.0f, 0.0f }, rmax{ 0.0f, 0.0f };
+    void Draw(const char* label, float mn, float mx, int flags) {
+        changed = pbzfm::widgets::SliderFloatEx(label, &v, mn, mx, "%.0f", flags) != 0;
+        rmin = ImGui::GetItemRectMin();
+        rmax = ImGui::GetItemRectMax();
+        commit = commit || ImGui::IsItemDeactivatedAfterEdit();
+        itemActive = ImGui::IsItemActive();
+        hovered = ImGui::IsItemHovered();
+    }
+};
+
+void TestSliderCtrlClick() {
+    using namespace pbzfm;
+    const float kMn = 20.0f, kMx = 170.0f;
+    const int kNoInput = (int)ImGuiSliderFlags_NoInput;
+
+    ImGuiContext* ctx = ImGui::CreateContext();
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = nullptr;   // headless: DestroyContext must not drop imgui.ini into the CWD
+    io.DisplaySize = ImVec2(800.0f, 600.0f);
+    io.DeltaTime = 1.0f / 60.0f;
+    io.FontDefault = io.Fonts->AddFontDefault();
+    io.Fonts->Build();                         // headless: no backend uploads the atlas
+
+    SliderProbe p;
+    int flags = 0;
+    auto frame = [&]() {
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(ImVec2(600.0f, 400.0f));
+        ImGui::Begin("slider-test");
+        p.Draw("FOV", kMn, kMx, flags);
+        ImGui::Dummy(ImVec2(10.0f, 10.0f));    // row below: must not move while editing
+        p.nextY = ImGui::GetItemRectMin().y;
+        ImGui::End();
+        ImGui::Render();
+    };
+    // One character per frame: ImGui trickles queued input, and a real keyboard
+    // delivers one stroke per frame anyway.
+    auto type = [&](const char* s) {
+        for (const char* q = s; *q; ++q) {
+            io.AddInputCharacter((unsigned)(unsigned char)*q);
+            frame();
+        }
+    };
+    // io.WantTextInput describes the frame that just ended, so a field that closed
+    // needs a frame or two before it reports released input.
+    auto settleText = [&]() {
+        for (int i = 0; i < 4 && io.WantTextInput; ++i) frame();
+    };
+
+    frame();                                   // settle, then read the track rect
+    CHECK(p.rmax.x > p.rmin.x && p.rmax.y > p.rmin.y);
+    const ImVec2 c((p.rmin.x + p.rmax.x) * 0.5f, (p.rmin.y + p.rmax.y) * 0.5f);
+    const float rowY = p.nextY;
+
+    // 0) Hovering must NOT trip ImGui's duplicate-ID detector. Resolving hover
+    //    twice for one id (an explicit ItemHoverable() plus ButtonBehavior()'s)
+    //    used to raise "2 visible items with conflicting ID" for every frame the
+    //    cursor sat on a slider. Hover semantics must still work.
+    io.AddMousePosEvent(c.x, c.y);
+    for (int i = 0; i < 3; ++i) frame();
+    CHECK(p.hovered);
+    CHECK(ImGui::GetCurrentContext()->HoveredIdPreviousFrameItemCount <= 1);
+    CHECK(ImGui::GetCurrentContext()->DebugDrawIdConflictsId == 0);
+
+    // 1) Ctrl+click must not drag the value, and must hand the track to the text
+    //    field (WantTextInput is the public "a text widget owns input").
+    io.AddMousePosEvent(c.x, c.y);
+    io.AddKeyEvent(ImGuiMod_Ctrl, true);
+    io.AddMouseButtonEvent(0, true);
+    frame();
+    CHECK(p.v == 50.0f);
+    io.AddMouseButtonEvent(0, false);
+    frame();
+    CHECK(io.WantTextInput);
+    CHECK(p.itemActive);
+    CHECK(p.v == 50.0f);
+
+    // 2) Typing replaces the auto-selected text (Ctrl+A for good measure) and an
+    //    exact value lands verbatim.
+    io.AddKeyEvent(ImGuiMod_Ctrl, false);
+    io.AddKeyEvent(ImGuiMod_Ctrl, true);
+    io.AddKeyEvent(ImGuiKey_A, true);
+    frame();
+    io.AddKeyEvent(ImGuiKey_A, false);
+    io.AddKeyEvent(ImGuiMod_Ctrl, false);
+    type("120");
+    CHECK(p.v == 120.0f);
+
+    // 3) Digits are clamped as they are typed (a prefix below mn clamps too, while
+    //    the field keeps its own text), an out-of-range number lands on the bound,
+    //    and Enter closes the field with the commit marker set (schema.cpp ->
+    //    cfg.FireChange).
+    io.AddKeyEvent(ImGuiMod_Ctrl, true);
+    io.AddKeyEvent(ImGuiKey_A, true);
+    frame();
+    io.AddKeyEvent(ImGuiKey_A, false);
+    io.AddKeyEvent(ImGuiMod_Ctrl, false);
+    type("999");
+    CHECK(p.v == kMx);
+    io.AddKeyEvent(ImGuiKey_Enter, true);
+    frame();
+    io.AddKeyEvent(ImGuiKey_Enter, false);
+    for (int i = 0; i < 3 && !p.commit; ++i) frame();
+    CHECK(p.commit);
+    settleText();
+    CHECK(io.WantTextInput == false);
+    CHECK(p.itemActive == false);
+    CHECK(p.v == kMx);
+
+    // 4) Esc cancels: whatever was typed, the value on activation is back.
+    p.v = 55.0f;
+    p.commit = false;
+    io.AddMousePosEvent(c.x, c.y);
+    io.AddKeyEvent(ImGuiMod_Ctrl, true);
+    io.AddMouseButtonEvent(0, true);
+    frame();
+    io.AddMouseButtonEvent(0, false);
+    io.AddKeyEvent(ImGuiMod_Ctrl, false);
+    frame();
+    CHECK(io.WantTextInput);
+    type("12");
+    CHECK(p.v != 55.0f);                       // typing applied live
+    io.AddKeyEvent(ImGuiKey_Escape, true);
+    frame();
+    io.AddKeyEvent(ImGuiKey_Escape, false);
+    frame();
+    CHECK(p.v == 55.0f);                       // Esc reverted to the activation value
+    settleText();
+    CHECK(io.WantTextInput == false);
+
+    // 5) Regression: a plain click still drags (and never opens the field).
+    settleText();
+    io.AddMousePosEvent(p.rmin.x + (p.rmax.x - p.rmin.x) * 0.25f, c.y);
+    io.AddMouseButtonEvent(0, true);
+    frame();
+    CHECK(io.WantTextInput == false);
+    CHECK(p.v > kMn && p.v < kMx);
+    io.AddMouseButtonEvent(0, false);
+    frame();
+
+    // 6) ImGuiSliderFlags_NoInput (PBZFM_SLIDER_NO_INPUT) keeps the field off and
+    //    leaves the value alone, since a Ctrl+click must not drag either.
+    flags = kNoInput;
+    p.v = 50.0f;
+    settleText();
+    io.AddMousePosEvent(c.x, c.y);
+    io.AddKeyEvent(ImGuiMod_Ctrl, true);
+    io.AddMouseButtonEvent(0, true);
+    frame();
+    io.AddMouseButtonEvent(0, false);
+    frame();
+    CHECK(io.WantTextInput == false);
+    CHECK(p.v == 50.0f);
+
+    // 7) The field's InputText owns the row's single ItemSize(): the row below the
+    //    slider must sit at the same y before, during and after editing.
+    CHECK(p.nextY == rowY);
+
+    flags = 0;
+    ImGui::DestroyContext(ctx);
+}
+
 void Run(const char* name, void (*fn)()) {
     const int before = g_failures;
     fn();
@@ -693,6 +1190,7 @@ void Run(const char* name, void (*fn)()) {
 } // namespace
 
 int main() {
+    std::setvbuf(stdout, nullptr, _IONBF, 0);   // a crash must not swallow the test log
     // 0.7.0: pin the user-state dir inside the test root BEFORE anything
     // resolves it - the first UserStateDir() call would otherwise create
     // <Documents>\PBZ\PBZFM on this machine. Every store path below resolves
@@ -712,11 +1210,17 @@ int main() {
     Run("M2 schema key escaping", TestSchemaKeyEscaping);
     Run("key combo codec", TestKeyCodec);
     Run("L1 input queue eviction", TestInputQueueEviction);
+    Run("text channel (menu typing)", TestTextChannel);
     Run("C input backend policy", TestInputBackendPolicy);
     Run("C ignore lock tracker", TestIgnoreLockTracker);
+    Run("language auto mapping", TestSystemLanguageMapping);
     Run("C input_mode config", TestInputModeConfig);
     Run("0.7.0 ui/session config", TestUiSessionConfig);
     Run("0.7.0 store migration", TestStoreMigration);
+    Run("0.7.6 config layers", TestConfigLayers);
+    Run("L4 section rect slots", TestSectionRects);
+    Run("0.8.0 language export", TestLanguageExport);
+    Run("slider Ctrl+click input", TestSliderCtrlClick);
 
     // Leave the TLS current section outside the subtrees we delete (deleting a
     // node that is still "current" would leave a dangling thread-local pointer).

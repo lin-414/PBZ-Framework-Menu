@@ -12,6 +12,8 @@
 
 namespace pbzfm {
 
+class I18n;
+
 // ---- shared state (defined in pbzfm.cpp) ----
 extern std::atomic<bool> g_running;      // module lifecycle
 extern std::atomic<bool> g_menuOpen;     // overlay visible (hook threads read)
@@ -33,6 +35,11 @@ extern std::atomic<void*> g_gameHwnd;    // game window handle; the hook's passt
 extern std::atomic<int>  g_inputReset;   // hook -> render thread: ImGui input state went stale (passthrough)
 
 extern const char* const kVersion;
+
+// 0.8.0: the resolved language table. api.cpp's PBZFM_GetLanguage() reads
+// Current() from it; the only writer is the module init thread (Load) and the
+// render thread's manual switch, exactly as before this export existed.
+extern I18n g_i18n;
 
 // ---- logging (thread-safe, appends to <Documents>\PBZ\Logs\PBZFM.log, falls back to <mod root>\PBZFM.log) ----
 void Log(const char* fmt, ...);

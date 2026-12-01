@@ -9,8 +9,9 @@
 | `PBZ-Framework-Menu_0.6.1-engine.zip` | 引擎内冻结（方案 C）：不装任何全局钩子、不改 Raw Input | 本次要验证的包 |
 | `PBZ-Framework-Menu_0.6.1-os.zip` | 旧路径：全局 LL 钩子 + Raw Input 改指向 | 同代码基线，用来 A/B 对照"录屏热键到底是不是被钩子吃掉" |
 
-两个包打的是同一份源码，唯一差别是 DLL 里的输入后端和包里 `PBZFM.ini` 的
-`input_mode`（engine 包写死 `engine`，os 包写死 `os`，这样日志不会因为自动回退而含糊）。
+两个包打的是同一份源码，唯一差别是 DLL 里的输入后端和包里 `PBZFM.default.ini` 的
+`input_mode`（engine 包写死 `engine`，os 包写死 `os`，这样日志不会因为自动回退而含糊；
+0.7.6 起该模板只读、随包替换，玩家实例仍在 `Documents\PBZ\PBZFM\PBZFM.ini`）。
 
 ## 安装
 
@@ -19,7 +20,7 @@
 ```
 PBZFM/
 ├─ enabled.txt
-├─ PBZFM.ini
+├─ PBZFM.default.ini
 ├─ dlls/PBZFM.dll
 ├─ languages/*.json
 ├─ sdk/pbzfm.h
@@ -75,7 +76,8 @@ F8 开菜单 → 按你录屏软件的键（Win+Alt+R / Alt+F9 / F9 / 自定义�
 ## 出问题怎么办
 
 - 任何一步不对：先看日志有没有 `[engine] ... failed`；把 `PBZFM.log` 发我。
-- 需要立刻恢复正常游玩：把 `PBZFM.ini` 的 `input_mode` 改成 `os`（或换 os 包），
+- 需要立刻恢复正常游玩：把 `Documents\PBZ\PBZFM\PBZFM.ini` 的 `input_mode` 改成 `os`
+  （或换 os 包；没有该文件就新建一行 `[framework]` + `input_mode = os`），
   **不用重装游戏、不用换其他文件**。
 - 完全卸载：删掉 `Mods\PBZFM` 目录。
 

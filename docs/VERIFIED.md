@@ -109,7 +109,7 @@
 | --- | --- |
 | FontAwesome 图标字体合并（fa-solid-900.ttf）：标题栏 × 图标正常渲染；fonts\ 缺失时回退 '?' 并写警告日志 | ✅ 2026-11-07 host 截图（补 fonts\ 后 × 生效）；实机待复核 |
 | 自绘药丸开关（schema BOOL / PBZFM_Checkbox）：行高与原 Checkbox 一致，knob 缓动，点标签也可切换 | ✅ host 截图（演示模组"启用特效"）；实机待复核 |
-| 自绘滑条（INT/FLOAT / PBZFM_Slider*）：金色进度填充 + 银 grab + 右对齐数值，Ctrl+点击弹输入框 | ✅ host 截图（FOV 120 / ui_scale / opacity / font_size）；实机待复核 |
+| 自绘滑条（INT/FLOAT / PBZFM_Slider*）：金色进度填充 + 银 grab + 右对齐数值，Ctrl+点击就地变输入框（键入值夹取到 mn/mx；回车/Tab 提交，Esc 或点别处取消） | ✅ 外观：host 截图（ui_scale / opacity / font_size）；✅ Ctrl+点击 交互：framework_test「slider Ctrl+click input」（2026-11-12 device-free ImGui 驱动，覆盖键入精确值 / 越界夹取 170 / 回车提交标记 / Esc 还原 / 普通点击仍拖动 / NoInput 关闭 / 编辑期间下方行不位移）；⚠️ 弹窗版（含空指针缺陷）已作废，其「FOV 120」截图不再适用；实机复核 ⏳ |
 | 分组标题（朱砂印 + 鎏金文字 + 延伸细线）替代 SeparatorText | ✅ 构建通过（host demo schema 无 GROUP 项；实机以 PBZPhotoMode 页面复核）⏳ |
 | 控件/弹窗 4px 轻圆角、窗体保持直角（银括角不变） | ✅ host 截图 |
 | 开窗 0.12s 淡入（openT 平滑步进，diag openT=1.00） | ✅ host 日志 + 截图 |
@@ -130,7 +130,7 @@
 | 项 | 结果 |
 | --- | --- |
 | v4 可选导出 `PBZFM_SliderFloatEx`：自绘滑条透传滑条 flags（`PBZFM_SLIDER_LOGARITHMIC` 0x20 = ImGuiSliderFlags_Logarithmic 1.92.1 位值，跨数量级字段用）；Api 结构尾部追加、`PBZFM_API_VERSION` 3→4、exports_baseline.txt 登记（68 exports） | ✅ abi_compat_test 编译守卫 + check_abi_exports「0 missing」（dev 构建仅测试钩子告警）；实机待复核 |
-| 自绘滑条提交语义对齐原生：拖动中 `MarkItemEdited`，调用方 `IsItemDeactivatedAfterEdit()` 松手触发（引入 imgui_internal.h）；Ctrl+点击弹窗改值不做标记（轨道非活动项，MarkItemEdited 断言安全），由调用方「changed 且非拖动态即提交」兜底 | ✅ 代码走查 + 客户端接线上机；实机待复核 |
+| 自绘滑条提交语义对齐原生：拖动中 `MarkItemEdited`，调用方 `IsItemDeactivatedAfterEdit()` 松手触发（引入 imgui_internal.h）；Ctrl+点击键入由原生 TempInput* 接管（轨道即活动项，MarkItemEdited 断言安全），由调用方「changed 且非拖动态即提交」兜底 | ✅ 代码走查 + 客户端接线上机；实机待复核 |
 | 滑条/下拉支持 `SetNextItemWidth`：显式设宽生效（客户端 [控件][按钮] 窄行用），窗口默认（DC.ItemWidth≈65% 宽与显式设宽区分）仍满宽，框架自身页面布局零变化 | ✅ 构建通过；实机以框架设置页复核 ⏳ |
 | `PBZFM_Checkbox` 药丸缓动补齐：dt 由 0（瞬跳）改为 `GetIO().DeltaTime`，模组页与框架页同款 knob 缓动 | ✅ host 截图；实机待复核 |
 | 客户端 PBZPhotoModeCpp 换皮：Bool 行/滑条行独立开关走药丸（隐藏标签），滑条走 SliderFloatEx（对焦距离/对焦步进对数刻度），Enum/语言/风格预设走框架 Combo；无 v4 导出的旧框架回退原生滑条并恢复「标签在左」旧行布局 | ✅ 客户端 DLL 重建链接通过；实机与框架 0.7.0 控件复核同批次 ⏳ |
@@ -172,6 +172,26 @@
 | 页签子行（pages.size()>1 的 pgi 行）同样居中 | ✅ 代码走查（host 演示模组单页不触发该路径；实机以 PBZPhotoMode 多页节点复核 ⏳） |
 | host 回归 fail=0；framework_test 全绿 | ✅ |
 
+## 2026-11-09 修复：菜单打开后整机键鼠无响应 + 菜单内无法键入文本（host 回归 fail=0；实机复核待做）
+
+实机反馈：打开叠加层后"什么都做不了，鼠标没反应，也切换不了英文"。代码走查定位到两个独立缺陷：
+
+1. **搁浅缺陷**：菜单打开时 LL 钩子吞掉全部键鼠，唯一能解除吞食的是渲染线程（消费
+   队列、响应 F8/Esc）。若渲染线程在 `SetVisible(true)` 内部死掉或卡死（模组
+   `OnMenuEvent`/页面回调、字体重建、设备重建），旧代码没有任何检测——钩子会**永久吞死**
+   键鼠，用户只能强杀游戏进程。这正是"打开叠加层后什么都做不了"的机制。
+2. **文本缺陷**：钩子把按键吞在输入法之前（`ToUnicode` 从未被调用、`AddInputCharacter*`
+   从未被喂），`InputText` 控件收不到任何键入；输入法的切换热键本身也被吞——
+   "切换不了英文"。
+
+| 项 | 结果 |
+| --- | --- |
+| 渲染线程心跳 + 钩子侧熔断：`SetVisible(true)` 先 `InputArmHeartbeat()`（2s 宽限），`RenderFrame` 每帧消费完输入后 `InputPumpHeartbeat()`；KbProc/MouseProc 检测到 `g_menuOpen` 为真但心跳过期 >2s 时调 `OverlayEmergencyInputRestore()`（恢复 Raw Input 归属 + `g_menuOpen=false`），钩子立刻停止吞食。应急路径刻意不碰窗口/ShowWindow（钩子回调里跨线程窗口调用会阻塞）——画面可能仍冻结，但键鼠与呼出键立即还给用户 | ✅ framework_test + synthetic fail=0 |
+| 菜单文本通道：`InputEvent::Char`（1-2 个 UTF-16 单元）；OS 钩子路径在 KbProc 下行沿用 `VkToChars()`（`ToUnicodeEx` + 前台窗口布局，Ctrl 不产文本，Esc/Enter 等控制字符走 Key 事件）产出布局字符；引擎模式 `WM_CHAR` → `InputPushCharWchar`。overlay.cpp 消费端 `AddInputCharacterUTF16`（ImGui 自动合并代理对）。逐出策略：Char 可被挤出（丢字可容忍），永不被判成 up-edge | ✅ framework_test "text channel (menu typing)" 全绿（字母大小写/Shift 符号/Ctrl 零产出/控制字符拒绝/空格） |
+| host 回归（--synthetic 全流程：开菜单/点击/设置页/直通借用窗/关菜单/B2 子类化还原） | ✅ fail=0 |
+| real 模式回归（F8 经 LL 钩子路径） | ⏳ 本机桌面被占用时钩子收不到注入按键（ARCHITECTURE.md 已知系统行为）；需无人值守桌面重跑 |
+| 实机复核：开菜单后键鼠立即响应；卡死场景（若复现）≤2s 自动解除吞食并留 `[input] ERROR: menu is open but input has not been consumed` 日志；设置页输入框可键入字母/数字 | ⏳ 换新包待玩家确认 |
+
 ## 2026-11-08 美化：Combo 选项弹窗换入卡片族（host 06_combo_popup 目检通过；实机复核待做）
 
 实机反馈：下拉的**选项列表**还是原生 Selectable 样式（闭合控件已换肤，弹窗没换）。弹窗改为
@@ -184,3 +204,92 @@ hover=亮底+银线，常态=暗底+弱银线），文字随侧栏同步居中�
 | host 新增确定性弹窗截图通道：demo_mod 记录隐藏标签 Combo 的 LastItemRect 并导出 `PBZFMDEMO_GetCombo`，host 计时器 21/22 在自定义页点击展开 → `shots/06_combo_popup.png` | ✅ 两次运行稳定（572,261 命中） |
 | host 回归 fail=0；framework_test 全绿 | ✅ |
 | 实机复核：PBZPhotoMode 语言/风格下拉与冻结模式下拉的选项列表 | ⏳ 换新包待玩家确认 |
+
+## 0.7.6 修复：配置分层 / 保存失败上报（host 回归 fail=0；实机复核待做）
+
+| 项 | 结果 |
+| --- | --- |
+| 配置拆分：`<模组目录>\PBZFM.default.ini` 只读模板 + `Documents\PBZ\PBZFM\PBZFM.ini` 唯一写入实例（`[meta] format = 2`，只存与模板不同的键）；模板缺省/损坏退回编译默认值 | ✅ framework_test「0.7.6 config layers」 |
+| 0.7.5 写在模组目录的 `PBZFM.ini` 首次运行迁移为 Documents delta，源文件字节与 mtime 不变 | ✅ framework_test「0.7.6 config layers」 |
+| 保存失败不再伪装成功：`SaveDelta` 返回 false → 日志 ERROR；带 toast 的保存立刻提示，关菜单时置 `pendingSaveFailed`、下次打开首帧补提示 | ✅ 2026-11-10（代码核对 + host 关闭链） |
+| 配置浮点 NaN/Inf 清理：`ui_scale`/`ui_opacity`/`font_size`/`fov`/`panel_*` 回落默认值 | ✅ framework_test「0.7.6 config layers」 |
+| 随包只发模板：`PBZFM.ini` 一旦出现在包内，`pack.ps1` 直接拒绝打包 | ✅ pack.ps1 守卫 |
+| `SchemaSaveConfigNow` 返回值化 + `save_failed` 文案补齐四种语言 | ✅ 2026-11-10 构建 + i18n_test |
+
+## 0.7.7 修复：探针 / 输入熔断 / 语言标签收尾（host 回归 fail=0；实机复核待做）
+
+| 项 | 结果 |
+| --- | --- |
+| 探针默认关闭，`PBZFM_PROBE_RENDER=1` 恢复 0.7.4 行为（synthetic 回归仍 fail=0） | ✅ 2026-11-10 host |
+| H-A：staging 随 `ResizeSwapchain`/`ResetD3DObjects` 释放；窗口 1280x720→1024x600 重开后 `probe scan` 报告新尺寸，无 CopyResource/设备失败行 | ✅ 2026-11-10 host |
+| M-C：心跳熔断只置 `g_menuOpen=false` + restore 请求，`rawState`/`rawList` 单写者（渲染线程）；关闭路径回归 | ✅ 2026-11-10 host（静态核对 + 关闭链） |
+| L-A/L-C：未知、空、路径式 `language` 回退 `en-US` 且不拼成文件路径（i18n_test 新增 6 条断言） | ✅ 2026-11-10 ctest |
+| L-D：主字体按 `i18n->Current()`（实际生效语言）判断 | ⏳ 实机复核（auto + 韩文系统） |
+| L-E：热键钩子线程不再 `Log`，孤儿热键改为计数、由渲染线程输出 | ✅ 2026-11-10 |
+| L-F：新增 0.7.0 ABI 快照（v3/v4 成员偏移 + 新导出签名），随构建编译；0.5.2 快照保留 | ✅ 2026-11-10 |
+
+## 0.7.8 补齐：语言包一致性断言 + 分区矩形越界覆盖（无运行时改动）
+
+| 项 | 结果 |
+| --- | --- |
+| S1：内嵌语言表 ↔ `assets/languages/*.json` 键集合必须完全一致（缺键/多键/空值都失败并打印键名与文件名）；四语各 48 键，当前完全一致 | ✅ 2026-11-10 ctest `[s1] OK: 4 language(s) x 48 keys` |
+| S1 反向验证：临时副本删掉 `save_failed` 后测试失败并点名 `en-US.json lacks key(s) ... save_failed` | ✅ 2026-11-10（临时副本，已删除） |
+| L4：32 槽分区矩形越界路径（index 32 / -1 被拒、count 不膨胀、reset 清空） | ✅ framework_test「L4 section rect slots」 |
+| 文档：`PBZFM_PROBE_RENDER=1` 开法已在 README.md 与包内 README.txt 写明（0.7.7 起）；VERIFIED.md 补 0.7.6 条目 | ✅ 2026-11-10 |
+| 运行时：除版本资源外 DLL 行为与 0.7.7 一致 | — |
+
+## 0.8.0 新增：`PBZFM_GetLanguage()`（SDK API v5；运行时行为与 0.7.8 一致）
+
+| 项 | 结果 |
+| --- | --- |
+| 导出 `PBZFM_GetLanguage()` 返回已解析语言标签（`zh-CN`/`en-US`/`ja-JP`/`ko-KR`；`auto` 已解析，未加载表时为 `en-US`，永不 `auto`/NULL/空串） | ✅ `src/api.cpp` 读取 `pbzfm::g_i18n.Current()`；`dumpbin /exports build/PBZFM.dll` 第 33 号导出 `PBZFM_GetLanguage` |
+| `PBZFM_Api` 尾部追加 `const char* (*GetLanguage)(void)`（v4 块之后）；`PBZFM_API_VERSION` 4→5；ABI 版本保持 1；旧导出名/签名不变 | ✅ ABI 守卫编译通过（0.7.0 快照 + v5 断言：偏移 == 0.7.0 结构大小、结构只增长一个函数指针、`PBZFM_GetLanguage` 签名 `const char*(*)(void)`） |
+| 旧框架缺该字段时 `PBZFM_LoadApi` 保持 NULL（`PBZFM_GET_OPT`） | ✅ 与 v2–v4 可选成员同语义 |
+| framework_test：未加载 → `en-US`；显式 `ja-JP`；`language=auto` → 四种标签之一且 ≠ `"auto"`；未知标签 → `en-US`；均与 `I18n::Current()` 一致 | ✅ ctest `framework_test` `[test] 0.8.0 language export PASS` |
+| `tests/abi/exports_baseline.txt` 68→69；ABI 闸门 | ✅ `[abi] OK: 69 exports match baseline (missing=0, new=0, test-hooks=0)` |
+| OFF Release 构建 + ctest | ✅ `100% tests passed out of 2` |
+| 临时 ON 构建 host `--synthetic`，状态目录固定在临时构建目录 | ✅ `[host] host done, fail=0`；日志 `PBZFM 0.8.0 loading`、`[paths] user state dir pinned by PBZFM_STATE_DIR`；真实 `Documents\PBZ\PBZFM\` 零变化（`PBZFM.ini` 仍 558B / 10:01:40） |
+| 出包 | ✅ `dist/PBZ-Framework-Menu_0.8.0.zip`（13 项，无 `PBZFM.ini`），包内 DLL 与 `build/PBZFM.dll` SHA256 一致（`A00DAE20…E909F89C`） |
+| `assets/PBZFM.default.ini` 是否需要新键 | 不需要：语言沿用既有 `language` 键（`auto` / 四种标签），模板零改动 |
+| 实机 | ⏳ 待用户在游戏内确认 PhotoMode 跟随（框架侧查询接口已就绪） |
+
+## 0.8.1：自绘滑条 Ctrl+点击 就地输入（运行时行为与 0.8.0 一致；无 API / ABI / 配置改动）
+
+| 项 | 结果 |
+| --- | --- |
+| 实现：`widgets::SliderScalarImpl` 改用原生 `TempInputIsActive` / `TempInputScalar`（label 传 `"##track"` 复用 item id），删除 0.7.0 的弹窗外壳 | ✅ `src/widgets.cpp` |
+| 修 P0：旧弹窗版 `s_edit.f = *fv; s_edit.i = *iv;` 无条件解引用空指针（float 滑条读 `*iv`、int 滑条读 `*fv`），任何一次 Ctrl+点击 = 读地址 0 → 注入进程（游戏）崩溃 | ✅ 已随弹窗版一并删除 |
+| 编辑期间只用 `ItemAdd` 提交 item：`InvisibleButton` 的 `ButtonBehavior` 会在松手帧 `ClearActiveID()`（实测 `ActiveId=0`、`TempInputId==id`），编辑器开出一帧即死 | ✅ `ItemAdd` 负责 `KeepAliveID`（imgui.cpp:5405-5411） |
+| 编辑期间只有一次 `ItemSize`（由输入框的 `InputTextEx` 负责）：否则行高翻倍、下方所有行下移（stock 滑条有此现象） | ✅ framework_test 断言下方行 y 全程不变 |
+| 键入值恒夹取 `[mn, mx]`（不跟随 stock 的"默认不夹取"）：游戏侧控件不得写入越界值，且 schema 载入时会再夹一次 | ✅ 键入 999 → 170 |
+| 回归：`tests/framework_test.cpp` 新增 `slider Ctrl+click input`（device-free：裸 ImGui 上下文 + ImGuiIO 事件驱动，不依赖设备/游戏窗） | ✅ `ctest` 2/2 全绿；覆盖 Ctrl+点击不改值 / 键入 120 精确落值 / 999 夹取到 mx / 回车提交标记 (`IsItemDeactivatedAfterEdit`) / Esc 还原 / 普通点击仍拖动 / `NoInput` 关闭输入框 / 无布局位移 |
+| `ImGuiSliderFlags_NoInput`（新增 SDK 宏 `PBZFM_SLIDER_NO_INPUT` = 0x80）可关闭输入框 | ✅ `sdk/pbzfm.h` + 回归用例 |
+| ABI / 导出集合 / 配置格式 | 无改动（只新增一个 `#define`；`tests/abi/exports_baseline.txt` 不变） |
+| OFF Release 构建 + ctest + 出包 | ✅ `dist/PBZ-Framework-Menu_0.8.1.zip`（`-DPBZFM_TEST_HOOKS=OFF`，ABI 闸门通过） |
+| 实机 | ⏳ 待用户在游戏内确认：Ctrl+点击 → **松开 Ctrl** 输入 → 回车；输入法开启时；4K 缩放 |
+
+## 0.8.2：修 0.8.1 的滑条重复 ID 告警（无 API / ABI / 配置改动）
+
+| 项 | 结果 |
+| --- | --- |
+| 现象（实机回传）：鼠标停在自绘滑条上，ImGui 弹红色 `Programmer error: 2 visible items with conflicting ID!` | 0.8.1 在 `SliderScalarImpl` 里既显式调 `ItemHoverable()`，又调 `ButtonBehavior()`（内部再调一次）→ 同一 id 每帧解析两次悬停 → `HoveredIdPreviousFrameItemCount == 2`，触发 imgui.cpp:4754 / 5386 的重复 ID 检测 |
+| 修复：悬停只解析一次——Ctrl+点击 判定改为几何命中（`g.HoveredWindow == 当前窗口 && IsMouseHoveringRect(trackBB)`），hover/active 交给唯一一次 `ButtonBehavior()` | ✅ `src/widgets.cpp`（注释写明原因与出处，防回退） |
+| 回归：连续 hover 3 帧后断言 `HoveredIdPreviousFrameItemCount <= 1`、`DebugDrawIdConflictsId == 0`，同时 `IsItemHovered()` 仍为真（悬停语义未丢） | ✅ framework_test「slider Ctrl+click input」新增第 0 步 |
+| 0.8.1 的其余行为不变（Ctrl+点击 就地输入、夹取、回车提交、Esc 取消、普通拖动、NoInput） | ✅ 同一用例其余断言全通过 |
+| OFF Release 构建 + ctest + 出包 | ✅ `dist/PBZ-Framework-Menu_0.8.2.zip` |
+| 实机 | ⏳ 待复核：滑条悬停不再弹错；Ctrl+点击 输入、拖动照旧 |
+
+## 0.8.3：NVIDIA 即时重放兼容（host 构建 + 本机环境核对；实机待复核）
+
+实机反馈：启用 NVIDIA 即时重放时，框架覆盖窗会让即时重放自动关闭。根因是 NVIDIA 驱动
+会枚举窗口并查询 `GetWindowDisplayAffinity`：任何声明 `WDA_EXCLUDEFROMCAPTURE` 的窗口都被
+当成受保护内容，驱动宁愿暂停录制也不录到黑块。旧版在 `CreateOverlayWindow` 启动时就给覆盖窗
+打上该标记，所以只要游戏在运行，即时重放就无法保持开启。
+
+| 项 | 结果 |
+| --- | --- |
+| 覆盖窗创建时不再设置 `WDA_EXCLUDEFROMCAPTURE`，默认 `WDA_NONE`；启动日志 `overlay capture affinity: WDA_NONE (NVIDIA Instant Replay compatible)` | ✅ host 构建日志 |
+| 新增 `[framework] capture_exclude`（默认 false）；开启后仅在菜单可见期间临时设置 WDA，关闭菜单前清除 | ✅ 代码 + framework_test 配置往返 |
+| 内置截图在用户开启 capture_exclude 时临时清 WDA 后 BitBlt，再恢复（默认路径无 WDA） | ✅ 代码走查 + host 全流程 fail=0；截图按钮路径未单独点击 |
+| 设置页新增“从录屏/截图中隐藏菜单”开关与提示（说明会关闭 NVIDIA 即时重放） | ✅ 构建 + i18n_test |
+| 实机：开启 NVIDIA 即时重放（Alt+Shift+F10）后菜单正常开关、即时重放保持开启；默认设置不出现受保护窗口 | ⏳ 待用户实机复核 |

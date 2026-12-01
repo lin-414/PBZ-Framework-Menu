@@ -50,8 +50,8 @@ PBZPhotoMode 的实机取证（其 PROGRESS.md"六连判死"）证明了两条�
   如 PhotoMode 的截图键——仍被吞，需模组侧经 RegistryAddHotkey 注册才会分发）；
 - 光标显示/隐藏通过子类化游戏 WndProc 投递到窗口线程执行（ShowCursor 是线程相关的）；
 - 截图两条路。① 直通（按两次，**可在游戏内"设置"页直接编辑**：点组合键重新捕获、× 删除、
-  "添加组合键"追加——改完立即写回 PBZFM.ini 并热更新到钩子，无需重启）：菜单打开且游戏在
-  前台时，PBZFM.ini `passthrough_keys`
+  "添加组合键"追加——改完立即写回用户配置（`Documents\PBZ\PBZFM\PBZFM.ini`）并热更新到钩子，无需重启）：菜单打开且游戏在
+  前台时，用户配置 `passthrough_keys`
   （默认 `Ctrl+P, Alt+F1`，按你工具的实际热键配置）列出的组合键不再被吞，而是打开一个
   "借用窗口"——键鼠整体放行，游戏镜头仍冻结（Raw Input 仍指向覆盖窗）、菜单仍在背后渲染。
   第一次按下开启借用（**画面无变化属正常**，框架同时合成完整组合键重放）；第二次真实按键
@@ -60,12 +60,26 @@ PBZPhotoMode 的实机取证（其 PROGRESS.md"六连判死"）证明了两条�
   借用自动关闭、输入隔离恢复，呼出键/Esc 在借用期间始终可关菜单。② 兜底：框架设置页自带
   "截取屏幕"按钮，BitBlt 合成后的桌面区域（游戏窗口范围，**含菜单界面本身**），PNG 存到
   ModRoot\Screenshots\；
-- 配置：出厂 ini 随包分发于 `ue4ss\Mods\PBZFM\PBZFM.ini`（**只读默认值**）；可写用户态
-  统一在 `Documents\PBZ\PBZFM\`（用户 ini + `data\<store>.json` + `Screenshots\`，容错
-  解析，菜单保存/关闭时原子写回；旧位置的 ini 与 store 0.7.0 首次运行 copy-once 迁移）。
-  模组目录被 Vortex 这类模组管理器部署监管——运行时写入会触发“文件在管理器外被修改”，
-  管理器重部署还会还原文件清掉设置——所以模组目录只读，全部写入走用户态（Documents
-  不可写时回落模组目录，与日志同一兜底策略）。UI 状态持久化：拖拽后的面板 rect
+- 0.8.3 的采集排除是**可选**的（`[framework] capture_exclude`，默认 false）：NVIDIA 驱动会枚举窗口并查询 `GetWindowDisplayAffinity`，任何非 `WDA_NONE` 的窗口都会让即时重放/ShadowPlay 自动暂停；因此覆盖窗默认不设置 `WDA_EXCLUDEFROMCAPTURE`，只在用户显式开启且菜单可见时临时设置。需要即时重放时保持关闭。
+- 配置（0.7.6）：**只读模板 + 可写 Delta 实例**。
+  - 模板 `<ModRoot>\PBZFM.default.ini` 随包分发，只提供默认值，升级即整体替换——
+    新增键与调整过的默认值靠它传达到玩家；框架从不写它。
+  - 实例 `Documents\PBZ\PBZFM\PBZFM.ini` 是唯一写入点，且**只保存与模板不同的键**
+    （`[meta] format = 2` 头标记）。启动时先取模板值再用实例覆盖，因此没被改过的键
+    自动跟随模板更新，改过的键永远优先；模板缺失/损坏时退回编译期默认值并记日志，
+    此时实例存在则整份当作用户值。两文件都不存在时不写任何文件，直到玩家真的改了
+    设置。0.7.5 写在模组目录的 `PBZFM.ini` 只在没有实例时被读一次，随后以 delta 写
+    到 Documents（源文件只读不改）。
+  - 读取后所有浮点先做 `isfinite` 清理再 clamp（`ui_scale` / `ui_opacity` /
+    `font_size` / `panel_*` / `fov`），NaN/Inf 一律回落编译默认值。
+  - 其余用户态仍在 `Documents\PBZ\PBZFM\`（`data\<store>.json` + `Screenshots\`，
+    容错解析，菜单保存/关闭时原子写回；旧位置的 store 0.7.0 首次运行 copy-once 迁移）。
+    模组目录被 Vortex 这类模组管理器部署监管——运行时写入会触发“文件在管理器外被修改”，
+    管理器重部署还会还原文件清掉设置——所以模组目录只读，全部写入走用户态（Documents
+    不可写时回落模组目录，与日志同一兜底策略；该兜底路径同时也是 0.7.5 旧实例名）。
+    写入失败打 ERROR、不打印 saved、界面提示"保存失败"（关菜单时失败会暂存，下次打开
+    菜单第一帧提示一次），本次运行内存内仍生效，不静默改写到别的路径。
+  UI 状态持久化：拖拽后的面板 rect
   （`[ui] panel_*`，按游戏窗口客户区的**比例**存储——换分辨率/换屏不再跑出屏幕；
   0.7.0-rc 的绝对像素值 >2.0 会被识别并在下次保存时转写为比例）与上次分区/页签/
   设置页（`[session] last_*`）随配置保存，下次呼出
@@ -83,7 +97,7 @@ PBZPhotoMode 的实机取证（其 PROGRESS.md"六连判死"）证明了两条�
   鎏金高亮、朱砂点缀，窗体保持直角（银括角装饰需要），控件/弹窗 4px 轻圆角，
   标题栏金线/银括角/朱砂印章装饰，键位捕获态为朱砂；装饰经前景绘制列表绘制，
   规避 1.92 窗口列表的标题栏裁剪）。自绘控件（0.7.0，src/widgets）：布尔项为
-  缓动药丸开关、数值项为带进度填充的自绘滑条（Ctrl+点击弹输入框）、分组标题为
+  缓动药丸开关、数值项为带进度填充的自绘滑条（Ctrl+点击就地变输入框、键入值夹取到 mn/mx）、分组标题为
   朱砂印 + 鎏金文字 + 延伸细线——全部只读标准 ImGuiCol 槽位，JSON 主题照常换肤；
   反馈以右上角 toast 气泡替代行内闪字；呼出菜单有 0.12s 淡入。键位捕获（0.7.0）
   改为模态弹窗：捕获结果先展示并与呼出键/直通键/同配置键位查冲突，确认后才写入
@@ -109,6 +123,28 @@ PBZPhotoMode 的实机取证（其 PROGRESS.md"六连判死"）证明了两条�
 回归截图：用 host 在 `ui_scale = 1.8` 加长英文分类名验证侧栏不被裁切；
 默认 host 流程（`ui_scale = 1.0`）的导出 rect 与可点击区域保持不变。
 
+## 诊断探针、输入熔断与语言标签（0.7.7）
+
+- **探针默认关闭**：0.7.4 的"到底画了多少"诊断（每次打开两次全屏 staging 拷贝 + Map
+  强制 GPU 同步 + 面板 1/9 像素扫描 + `draw#`/`probe`/`present#0` 日志）现在只在
+  环境变量 `PBZFM_PROBE_RENDER=1` 时启用，行为与 0.7.4 一致；`PBZFM_PROBE_ALPHA`
+  仍是 host 视觉回归专用的像素回读开关。普通玩家不再为诊断付固定帧成本；
+- **staging 生命周期**：回读用的 staging 纹理是 `g_ov` 成员，随
+  `ResetD3DObjects()`（设备重建/清理）与 `ResizeSwapchain()` 释放，并在尺寸/格式与
+  当前背缓冲不一致时自动重建；`ID3D11DeviceContext::CopyResource` 本身返回 void，
+  因此改为检查设备移除原因与 `Map` 结果，任一失败只记一条日志并跳过扫描，
+  扫描边界取自 staging 的 `RowPitch` 与实际 `Width/Height`（不再用窗口尺寸）。
+  `CleanupGraphics()` 之后不残留任何跨设备资源；
+- **心跳熔断的单一写者**：`OverlayEmergencyInputRestore()` 在钩子线程执行，只置
+  `g_menuOpen=false` 与 `rawRestoreRequest`；`rawState` / `rawList` 由渲染线程独占
+  写入（打开、关闭、4Hz 重夺、以及消费该请求时的真正交还），避免在 LL 钩子里与
+  渲染线程并发改 `std::vector`。代价是渲染线程若永久卡死，键鼠虽立刻恢复但 Raw
+  Input 仍指向覆盖窗（镜头冻结）直到游戏重启——旧实现用这个极端场景换掉了堆损坏；
+- **语言标签**：`language` 只接受 `KnownLanguages()`（`zh-CN`/`en-US`/`ja-JP`/`ko-KR`），
+  其它值（含空串、`../x` 这类路径）一律按未知处理：回退 `en-US`，且**永远不会**被
+  拼成磁盘路径；字体主字体按 `i18n->Current()`（实际生效语言）而不是 ini 原始值判断，
+  `auto` + 韩文系统也能选到韩文字体。
+
 ## 自测方式（host）
 
 自测方式：`host/pbzfm_host.exe` 注册一个名为 `UnrealWindow` 的窗口（框架寻找的目标类）、
@@ -123,3 +159,6 @@ TestDispatchHotkey）：不经 OS 输入流，可在有人正在使用桌面时�
 `PBZFM_TestSetPassthrough` 配置测试组合键 Ctrl+Alt+F9（刻意避开真实工具的热键）→
 SendInput 和弦 → `PBZFM_TestPassthroughActive` 断言借用窗口开启 → 等宽限期 + 移动鼠标
 断言隔离自动恢复；失败置退出码 1。
+synthetic 模式另有 0.7.7 的 H-A 回归（timer 15 打开 → 23 把窗口改成 1024x600 →
+24/25 关闭再打开 → 26 关闭）：配合 `PBZFM_PROBE_RENDER=1`，重开后的 `probe scan`
+必须报告新尺寸且没有 `CopyResource`/设备相关失败行。

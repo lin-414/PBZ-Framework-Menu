@@ -287,8 +287,8 @@ ConfigDef* SchemaValidate(void* handle) {
     return nullptr;
 }
 
-void SchemaSaveConfigNow(ConfigDef* cfg) {
-    if (!cfg) return;
+bool SchemaSaveConfigNow(ConfigDef* cfg) {
+    if (!cfg) return false;
     // H3: Save walks ConfigDef::items, which api.cpp mutates under the registry
     // lock (ConfigAdd*). Taking the same recursive lock here keeps a render-thread
     // save (key capture, menu button) from racing a mod thread's declaration.
@@ -296,7 +296,12 @@ void SchemaSaveConfigNow(ConfigDef* cfg) {
     std::lock_guard<std::recursive_mutex> lock(RegistryMutex());
     if (cfg->Save(StorePath(cfg->store))) {
         Log("[schema] saved: %s", cfg->store.c_str());
+        return true;
     }
+    // 0.7.6: the page reports this as "save failed" - the caller must not claim
+    // success for a write that never reached the disk.
+    Log("ERROR: schema store save failed: %s", cfg->store.c_str());
+    return false;
 }
 
 void SchemaSaveAllDirty() {

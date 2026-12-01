@@ -26,6 +26,12 @@ struct MenuUi {
     // Open/close fade for the whole panel (0..1, driven by the overlay's
     // render loop; 1.0 = fully opaque). DrawMenu multiplies the panel colors.
     float openT = 1.0f;
+    // 0.7.4 探针：Begin() 这一帧真正采用的面板矩形（ImGui 单位）与不透明度。
+    // DrawMenu 每帧写入，overlay 在 Present 前连同 ImDrawData 统计一起记日志，
+    // 用来区分"根本没画"（vtx=0）、"画在屏幕外/全透明（alpha=0）"与"画了但系统
+    // 没把它合成上去"（vtx>0、矩形正常、回读像素却全 0）。
+    float panelRect[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
+    float panelAlpha = 1.0f;
 
     // ---- key-capture modal state (replaces the old inline capture flow) ----
     // waiting: the modal is armed and the hook is collecting a key
@@ -41,6 +47,9 @@ struct MenuUi {
     // Set by the font settings; the overlay rebuilds the font atlas on the
     // render thread before the next frame (never mid-frame).
     bool requestFontReload = false;
+    // 0.7.6: the close-time save failed. The menu is already gone at that point,
+    // so the flag is reported once on the first frame of the next open.
+    bool pendingSaveFailed = false;
 };
 
 void DrawMenu(Config& cfg, I18n& i18n, MenuUi& ui, float dt);

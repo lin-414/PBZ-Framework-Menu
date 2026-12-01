@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(PBZFM VERSION 0.7.0 LANGUAGES CXX)
+project(PBZFM VERSION 0.8.3 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -189,8 +189,11 @@ target_compile_options(pbzfm_host PRIVATE /utf-8 /EHsc /W3)
 add_dependencies(pbzfm_host PBZFM demo_mod)
 
 # i18n unit test (tests/i18n_test.cpp includes src/i18n.cpp directly).
+# The compile-time languages dir lets the S1 assertion read the shipped
+# assets/languages/*.json while ctest runs from build/.
 add_executable(i18n_test tests/i18n_test.cpp)
-target_compile_definitions(i18n_test PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_definitions(i18n_test PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX
+                                          PBZFM_LANGUAGES_DIR="${CMAKE_CURRENT_SOURCE_DIR}/assets/languages")
 target_compile_options(i18n_test PRIVATE /utf-8 /EHsc /W3)
 
 # Framework unit test: device-free coverage of the registry (H8), the schema/
@@ -209,6 +212,7 @@ add_executable(framework_test
     src/config.cpp
     src/engine_port.cpp
     src/registry.cpp
+    src/i18n.cpp
     src/input.cpp)
 target_include_directories(framework_test PRIVATE src sdk third_party)
 target_link_libraries(framework_test PRIVATE imgui user32 gdi32 shell32)
@@ -217,28 +221,45 @@ target_compile_definitions(framework_test PRIVATE UNICODE _UNICODE WIN32_LEAN_AN
                                             PBZFM_VERSION_STR="${PROJECT_VERSION}")
 target_compile_options(framework_test PRIVATE /utf-8 /EHsc /W3)
 
-# ABI compatibility guard: compile the released SDK header snapshot next to the
+# ABI compatibility guards: compile released SDK header snapshots next to the
 # current header and static_assert that no struct layout, member offset or
-# export signature changed. OBJECT library on purpose - compile-only, no
+# export signature changed. OBJECT libraries on purpose - compile-only, no
 # executable, not registered with CTest; an ABI break fails the normal build so
 # it cannot reach packaging.
-# The baseline is the LAST RELEASED SDK, intentionally independent of
-# PROJECT_VERSION: a new release must stay compatible with the previous one
-# (the current 0.6.0 work still compares against the 0.5.2 snapshot).
-set(PBZFM_ABI_BASELINE_TAG "0_5_2")
+# Snapshots are intentionally independent of PROJECT_VERSION:
+#   0_5_2 - the v1/v2 core (oldest supported client header)
+#   0_7_0 - v3/v4 additions (path API, GetApiVersion, CloseMenu, SliderFloatEx)
+#           plus the v5 tail (GetLanguage) appended after the v4 block; the
+#           0.5.2 snapshot has no such names, so this slice needs its own
+#           baseline. Keep both: a change must stay compatible with each.
+set(PBZFM_ABI_BASELINE_TAG "0_7_0")
+set(PBZFM_ABI_CORE_BASELINE_TAG "0_5_2")
 set(PBZFM_ABI_BASELINE_FILE "${CMAKE_CURRENT_SOURCE_DIR}/tests/abi/pbzfm_${PBZFM_ABI_BASELINE_TAG}.h")
-if(NOT EXISTS "${PBZFM_ABI_BASELINE_FILE}")
-    message(FATAL_ERROR
-        "ABI baseline header not found: ${PBZFM_ABI_BASELINE_FILE}\n"
-        "Copy the released sdk/pbzfm.h byte-for-byte to that path before bumping PROJECT_VERSION.")
-endif()
+set(PBZFM_ABI_CORE_BASELINE_FILE
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/abi/pbzfm_${PBZFM_ABI_CORE_BASELINE_TAG}.h")
+foreach(_abi_file IN ITEMS "${PBZFM_ABI_BASELINE_FILE}" "${PBZFM_ABI_CORE_BASELINE_FILE}")
+    if(NOT EXISTS "${_abi_file}")
+        message(FATAL_ERROR
+            "ABI baseline header not found: ${_abi_file}\n"
+            "Copy the released sdk/pbzfm.h byte-for-byte to that path before bumping PROJECT_VERSION.")
+    endif()
+endforeach()
 add_library(abi_compat_test OBJECT tests/abi/abi_compat_test.cpp)
 target_include_directories(abi_compat_test PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/tests/abi
     ${CMAKE_CURRENT_SOURCE_DIR}/sdk)
 target_compile_definitions(abi_compat_test PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX
-                                              PBZFM_ABI_BASELINE_HEADER="pbzfm_${PBZFM_ABI_BASELINE_TAG}.h")
+                                              PBZFM_ABI_BASELINE_HEADER="pbzfm_${PBZFM_ABI_CORE_BASELINE_TAG}.h")
 target_compile_options(abi_compat_test PRIVATE /utf-8 /EHsc /W3)
+
+# v3/v4 slice against the 0.7.0 snapshot (see abi_compat_0_7_test.cpp).
+add_library(abi_compat_0_7_test OBJECT tests/abi/abi_compat_0_7_test.cpp)
+target_include_directories(abi_compat_0_7_test PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/tests/abi
+    ${CMAKE_CURRENT_SOURCE_DIR}/sdk)
+target_compile_definitions(abi_compat_0_7_test PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX
+                                                   PBZFM_ABI_BASELINE_HEADER="pbzfm_${PBZFM_ABI_BASELINE_TAG}.h")
+target_compile_options(abi_compat_0_7_test PRIVATE /utf-8 /EHsc /W3)
 
 enable_testing()
 add_test(NAME i18n_test COMMAND i18n_test)

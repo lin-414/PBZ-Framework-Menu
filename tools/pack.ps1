@@ -11,8 +11,8 @@
 param(
     [string]$BuildDir = "build",
     [string]$Suffix = "",
-    # Overrides input_mode in the packaged PBZFM.ini (auto/engine/os).
-    # Empty = ship assets/PBZFM.ini unchanged.
+    # Overrides input_mode in the packaged PBZFM.default.ini (auto/engine/os).
+    # Empty = ship assets/PBZFM.default.ini unchanged.
     [string]$IniInputMode = "",
     # Extra files copied into the mod folder (absolute, or relative to the repo).
     [string[]]$ExtraFiles = @()
@@ -41,13 +41,16 @@ New-Item -ItemType Directory -Force "$stage/PBZFM/languages" | Out-Null
 New-Item -ItemType Directory -Force "$stage/PBZFM/sdk" | Out-Null
 Copy-Item "$repo/$BuildDir/PBZFM.dll" "$stage/PBZFM/dlls/"
 New-Item -ItemType File -Path "$stage/PBZFM/enabled.txt" | Out-Null
-Copy-Item "$repo/assets/PBZFM.ini" "$stage/PBZFM/"
+# Copies the shipped DEFAULT TEMPLATE. 0.7.6 keeps it under its own name so a
+# fresh install can never overwrite the player's PBZFM.ini (the writable
+# instance lives in Documents\PBZ\PBZFM\PBZFM.ini).
+Copy-Item "$repo/assets/PBZFM.default.ini" "$stage/PBZFM/"
 if ($IniInputMode -ne "") {
-    $iniPath = "$stage/PBZFM/PBZFM.ini"
+    $iniPath = "$stage/PBZFM/PBZFM.default.ini"
     # Line-based rewrite with an explicit UTF8 read/write, then assert the result
     # is still a full ini. Never ship a truncated config.
     $lines = @(Get-Content -LiteralPath $iniPath -Encoding UTF8)
-    if ($lines.Count -lt 5) { throw "staged PBZFM.ini has only $($lines.Count) lines - copy broken" }
+    if ($lines.Count -lt 5) { throw "staged PBZFM.default.ini has only $($lines.Count) lines - copy broken" }
     $found = $false
     $out = foreach ($line in $lines) {
         if ($line -match '^[ \t]*input_mode[ \t]*=') {
@@ -88,6 +91,25 @@ if (Test-Path "$repo/themes") {
 $cache = Join-Path $repo "$BuildDir/CMakeCache.txt"
 if ((Test-Path $cache) -and (Select-String -Path $cache -Pattern 'PBZFM_TEST_HOOKS:BOOL=ON' -Quiet)) {
     Write-Warning "$BuildDir/ was configured with PBZFM_TEST_HOOKS=ON: the packaged DLL exports test hooks. Reconfigure with -DPBZFM_TEST_HOOKS=OFF and rebuild before shipping."
+}
+# 0.7.6: a PBZFM.ini inside the package would overwrite the player's instance
+# when the archive is extracted over an existing install. Only the template
+# (PBZFM.default.ini) may ship.
+if (Test-Path "$stage/PBZFM/PBZFM.ini") {
+    throw "refusing to pack: PBZFM.ini must not ship (it would overwrite the player's instance)"
+}
+# 0.8.2: never pack a stale tree. ninja's regen check can miss a CMakeLists
+# change (measured 2026-11-22: a PROJECT_VERSION bump left the DLL reporting
+# 0.8.0 while "cmake --build" said no work to do), so compare file times here.
+$dll = Get-Item "$repo/$BuildDir/PBZFM.dll"
+$deps = @()
+$deps += Get-Item (Join-Path $repo "CMakeLists.txt")
+$deps += Get-ChildItem -Recurse -File (Join-Path $repo "src") -Include *.cpp, *.h
+$stale = @($deps | Where-Object { $_.LastWriteTime -gt $dll.LastWriteTime })
+if ($stale.Count -gt 0) {
+    $s = $stale | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    throw ("stale build: {0}/PBZFM.dll ({1}) is older than {2} ({3}) - reconfigure and rebuild before packing" -f `
+           $BuildDir, $dll.LastWriteTime.ToString("yyyy-MM-dd HH:mm"), $s.FullName.Substring($repo.Length + 1), $s.LastWriteTime.ToString("yyyy-MM-dd HH:mm"))
 }
 $zip = "$repo/dist/PBZ-Framework-Menu_$ver$Suffix.zip"
 if (Test-Path $zip) { Remove-Item -Force $zip }

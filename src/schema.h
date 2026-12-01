@@ -59,7 +59,9 @@ ConfigDef* SchemaCreateConfig(const char* store_utf8, const char* page_label_utf
 // Same, but the page lands on an explicit tree node (the nested-path API).
 ConfigDef* SchemaCreateConfigAt(Section* section, const char* store_utf8, const char* page_label_utf8);
 ConfigDef* SchemaValidate(void* handle);            // null when the handle is not a live config
-void SchemaSaveConfigNow(ConfigDef* cfg);           // immediate file write
+// Immediate file write. Returns true only when the store reached the disk; the
+// settings page uses that to pick between "已保存" and "保存失败" (0.7.6).
+bool SchemaSaveConfigNow(ConfigDef* cfg);           // immediate file write
 void SchemaSaveAllDirty();                          // called on menu close
 
 // ImGui form for a config (call inside the menu frame). Uses the shared key

@@ -33,8 +33,16 @@ std::atomic<int>  g_inputReset{ 0 };
 
 const char* const kVersion = "0.5.2-test";
 
+// 0.8.0: api.cpp's PBZFM_GetLanguage reads this. The unit test drives it with a
+// real I18n (embedded tables load even without a languages dir).
+I18n g_i18n;
+
 // Silent: the tests assert state, never log text.
 void Log(const char*, ...) {}
+
+// input.cpp's hook-side fail-safe calls this; the real one lives in overlay.cpp
+// (not linked here). Unit tests never open the menu, so this must not run.
+void OverlayEmergencyInputRestore() {}
 
 namespace {
 
@@ -70,7 +78,8 @@ void BeginCaptureModal(MenuUi& ui, int kind, int slot, void* capCfg, void* capIt
     (void)ui; (void)kind; (void)slot; (void)capCfg; (void)capItem;
 }
 
-const char* I18n::T(const char* key) const { return key; }
+// i18n.cpp is linked for real (the "auto" language mapping is pure logic and
+// worth covering), so I18n::T is not stubbed here anymore.
 
 // The texture runtime needs a D3D device; the H4 slot logic is covered through
 // texture_slots.h instead (see framework_test.cpp).

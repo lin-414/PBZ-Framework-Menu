@@ -29,16 +29,6 @@ float& SwitchAnim(ImGuiID id) {
     return s_anim[id];
 }
 
-// Ctrl+click text editor state, one editor open at a time (stock ImGui keeps
-// the editor inside the slider; a small popup is the least intrusive match).
-struct SliderEdit {
-    ImGuiID id = 0;
-    bool isFloat = false;
-    float f = 0.0f;
-    int   i = 0;
-};
-SliderEdit s_edit;
-
 ImU32 Col(ImGuiCol idx, float alphaMul = 1.0f) {
     ImVec4 c = ImGui::GetStyleColorVec4(idx);
     c.w *= alphaMul;
@@ -65,11 +55,13 @@ void TextInRect(ImDrawList* dl, const char* text, const ImVec2& pos,
     dl->PopClipRect();
 }
 
-// Shared slider body: InvisibleButton + track/fill/grab/text. `isFloat`
-// selects the value type; `fmt` formats the float value text; `flags` carries
-// ImGuiSliderFlags bits (Logarithmic remaps the value scale, the rest are
-// accepted and ignored). Width honors a caller's ImGui::SetNextItemWidth; the
-// window default (DC.ItemWidth, not "explicit") keeps the stock full-width row.
+// Shared slider body: InvisibleButton + track/fill/grab/text, plus the stock
+// slider's Ctrl+click in-place text field. `isFloat` selects the value type;
+// `fmt` formats the float value text; `flags` carries ImGuiSliderFlags bits
+// (Logarithmic remaps the value scale, NoInput disables the text field; the
+// other bits are accepted and ignored - typed values are always clamped to
+// [mn, mx]). Width honors a caller's ImGui::SetNextItemWidth; the window
+// default (DC.ItemWidth, not "explicit") keeps the stock full-width row.
 bool SliderScalarImpl(const char* label, bool isFloat, float* fv, int* iv,
                       float mn, float mx, const char* fmt, int flags) {
     const bool hasCallerWidth =
@@ -103,20 +95,77 @@ bool SliderScalarImpl(const char* label, bool isFloat, float* fv, int* iv,
     };
 
     const ImGuiID id = ImGui::GetID("##track");
-    ImGui::InvisibleButton("##track", ImVec2(trackW, h));
-    const bool hovered = ImGui::IsItemHovered();
-    const bool active = ImGui::IsItemActive();
-    const ImVec2 a = ImGui::GetItemRectMin();
-    const ImVec2 b = ImGui::GetItemRectMax();
-    const float knobX = a.x + grabHalf + posT(isFloat ? *fv : (float)*iv) * (trackW - grabW);
+    const ImVec2 trackPos = ImGui::GetCursorScreenPos();
+    const ImVec2 trackSize = ImGui::CalcItemSize(ImVec2(trackW, h), 0.0f, 0.0f);
+    const ImRect trackBB(trackPos, ImVec2(trackPos.x + trackSize.x, trackPos.y + trackSize.y));
+    const bool tempInputAllowed = (flags & ImGuiSliderFlags_NoInput) == 0;
+    ImGuiContext& g = *ImGui::GetCurrentContext();
 
-    // Ctrl+click opens the text editor, mirroring the stock slider.
-    if (hovered && ImGui::IsMouseClicked(ImGuiMouseButton_Left) && ImGui::GetIO().KeyCtrl) {
-        s_edit.id = id;
-        s_edit.isFloat = isFloat;
-        s_edit.f = *fv;
-        s_edit.i = *iv;
-        ImGui::OpenPopup("##edit");
+    // Ctrl+click turns the track into a text field, exactly like a stock slider,
+    // but two details differ because this track is a hand-drawn item:
+    //  - the Ctrl+click hit test is geometric and runs *before* the track is
+    //    submitted, so a Ctrl+click can skip the track's ButtonBehavior: the text
+    //    field shares this item's id, and ButtonBehavior would clear that ActiveId
+    //    on the mouse-release frame (measured: ActiveId 0 while TempInputId == id),
+    //    closing the field one frame after it opened (and a second ItemHoverable()
+    //    here would trip ImGui's duplicate-id detector - see the note at ItemAdd);
+    //  - while the field is up the row gets its single ItemSize() from the field's
+    //    InputTextEx (MergedItem) - adding the track's own would advance the layout
+    //    twice and push every row below down while the field is open.
+    // ItemAdd() is still required every frame: it is what marks the item id alive,
+    // otherwise NewFrame() clears the ActiveId the field is using (imgui.cpp:5405).
+    // The label handed to TempInputScalar must also rebuild this id: InputTextEx
+    // derives its id from that string, so it is "##track" (PushID scope still
+    // active), not `label`.
+    ImGui::ItemAdd(trackBB, id, nullptr,
+                   tempInputAllowed ? ImGuiItemFlags_Inputable : ImGuiItemFlags_None);
+
+    // Hover must be resolved EXACTLY ONCE per frame. ButtonBehavior() below calls
+    // ItemHoverable() itself, and a second ItemHoverable() for the same id makes
+    // ImGui's duplicate-id detector fire ("2 visible items with conflicting ID":
+    // imgui.cpp:4754 counts ItemHoverable() calls matching last frame's hovered id,
+    // imgui.cpp:5386 raises the warning once that count exceeds 1). So the Ctrl+click
+    // test below is a plain geometric hit test, and ButtonBehavior() alone owns
+    // hover/active.
+    bool tempInputActive = tempInputAllowed && ImGui::TempInputIsActive(id);
+    if (!tempInputActive && tempInputAllowed) {
+        const bool over = g.HoveredWindow == ImGui::GetCurrentWindow() &&
+                          ImGui::IsMouseHoveringRect(trackBB.Min, trackBB.Max);
+        const bool clicked = over && ImGui::IsMouseClicked(ImGuiMouseButton_Left);
+        const bool navInput = g.NavActivateId == id &&
+                              (g.NavActivateFlags & ImGuiActivateFlags_PreferInput) != 0;
+        tempInputActive = (clicked && g.IO.KeyCtrl) || navInput;
+        // Taking this click into the text field: claim the mouse button like stock
+        // does, and skip ButtonBehavior() so it cannot clear the ActiveId we share
+        // with the field (see the comment block above ItemAdd()).
+        if (clicked && g.IO.KeyCtrl) ImGui::SetKeyOwner(ImGuiKey_MouseLeft, id);
+    }
+
+    bool hovered = false, active = false;
+    if (!tempInputActive) {
+        ImGui::ItemSize(trackSize);
+        ImGui::ButtonBehavior(trackBB, id, &hovered, &active);
+    }
+    const ImVec2 a = trackBB.Min;
+    const ImVec2 b = trackBB.Max;
+    const float knobX = a.x + grabHalf + posT(isFloat ? *fv : (float)*iv) * (trackW - grabW);
+    if (tempInputActive) {
+        ImGui::SetMouseCursor(ImGuiMouseCursor_TextInput);
+        // Unlike stock (unclamped unless ImGuiSliderFlags_AlwaysClamp), typed
+        // values are always clamped to [mn, mx]: a framework slider must never
+        // hand the game an out-of-range value, and schema.cpp re-clamps on load,
+        // so a saved out-of-range value would silently snap back after a restart.
+        bool edited = false;
+        if (isFloat) {
+            edited = ImGui::TempInputScalar(ImRect(a, b), id, "##track", ImGuiDataType_Float,
+                                            fv, fmt ? fmt : "%.3f", &mn, &mx);
+        } else {
+            const int mnI = (int)mn, mxI = (int)mx;
+            edited = ImGui::TempInputScalar(ImRect(a, b), id, "##track", ImGuiDataType_S32,
+                                            iv, "%d", &mnI, &mxI);
+        }
+        ImGui::PopID();
+        return edited || (isFloat ? *fv : (float)*iv) != vBefore;
     }
 
     // Mouse drag: position -> value, like the stock slider's grab handling.
@@ -144,8 +193,9 @@ bool SliderScalarImpl(const char* label, bool isFloat, float* fv, int* iv,
     }
     // Same editing marker a stock slider sets, so a host/mod commit on
     // IsItemDeactivatedAfterEdit() fires on release exactly like stock widgets.
-    // Popup-applied values (Ctrl+click editor) skip the marker: the track is not
-    // the active item there and MarkItemEdited would trip its debug assert.
+    // The Ctrl+click text field returns above before reaching this: the stock
+    // TempInput* helpers own the item id there and mark the edit themselves, so
+    // IsItemDeactivatedAfterEdit() also fires when the field closes.
     if (changed && active) ImGui::MarkItemEdited(id);
 
     // ---- draw: track, fill, grab, label, value ----
@@ -183,32 +233,6 @@ bool SliderScalarImpl(const char* label, bool isFloat, float* fv, int* iv,
                    ImVec2(std::max(a.x + pad, labelRight - 8.0f * scale), b.y), textCol, labelEnd);
     }
     TextInRect(dl, valText, ImVec2(b.x - pad - valSz.x, textY), a, b, textCol);
-
-    // Ctrl+click editor popup.
-    if (ImGui::BeginPopup("##edit")) {
-        if (s_edit.id == id) {
-            if (labelEnd > label) ImGui::TextUnformatted(label, labelEnd);
-            ImGui::SetNextItemWidth(std::max(160.0f * scale,
-                                             ImGui::CalcTextSize(label ? label : "", labelEnd).x + 40.0f * scale));
-            if (isFloat) ImGui::InputFloat("##v", &s_edit.f, 0.0f, 0.0f, fmt);
-            else         ImGui::InputInt("##v", &s_edit.i);
-            bool apply = ImGui::IsKeyPressed(ImGuiKey_Enter, false) ||
-                         ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false);
-            apply |= ImGui::Button("OK");
-            ImGui::SameLine();
-            if (ImGui::Button("Cancel")) apply = false;
-            if (apply) {
-                if (isFloat) *fv = std::clamp(s_edit.f, mn, mx);
-                else         *iv = std::clamp(s_edit.i, (int)mn, (int)mx);
-                changed = true;
-                s_edit.id = 0;
-                ImGui::CloseCurrentPopup();
-            }
-        } else {
-            ImGui::CloseCurrentPopup();
-        }
-        ImGui::EndPopup();
-    }
 
     ImGui::PopID();
     const float vAfter = isFloat ? *fv : (float)*iv;

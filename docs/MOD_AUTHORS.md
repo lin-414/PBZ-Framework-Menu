@@ -13,7 +13,7 @@ include [sdk/pbzfm.h](sdk/pbzfm.h)（dist zip 内路径 `PBZFM/sdk/pbzfm.h`）�
 ### 版本与兼容策略（0.4.0 起）
 
 - 头文件里的 `PBZFM_ABI_VERSION`（当前 1）是**本头文件要求的最低框架版本**；
-  `PBZFM_GetAbiVersion()` 返回**运行中框架的 API 版本**（0.5.0 / API v3）。加载条件是
+  `PBZFM_GetAbiVersion()` 返回**运行中框架的 API 版本**（0.8.0 / API v5）。加载条件是
   框架版本 ≥ 头文件要求版本——旧头文件配新框架继续工作。
 - 必需核心（v1 的全部导出）解析失败才算加载失败；0.4.0 新增的导出按**可选**解析，
   对应函数指针在旧框架上为 NULL——调用前判空（`if (api.RemoveHotkey) …`）。
@@ -190,7 +190,8 @@ SliderInt / Combo / LastItemRect`，0.4.0 新增 `InputText(label, buf, bufSize)
 overlay)` / `ColorEdit3(label, rgb[3])`。回调卡住 = 整个菜单卡住。
 
 0.7.0 起视觉换肤：`Checkbox` 渲染为药丸开关、`SliderFloat/Int` 渲染为带进度填充的
-自绘滑条（与框架自身设置页同款，签名与提交语义不变；滑条 Ctrl+点击 弹出数值输入框）。
+自绘滑条（与框架自身设置页同款，签名与提交语义不变；滑条 Ctrl+点击 就地变成输入框（键入值夹取到 mn/mx；回车/Tab 提交，Esc 或点别处取消——
+与 ImGui 原生滑条一致；`PBZFM_SliderFloatEx` 传 `PBZFM_SLIDER_NO_INPUT` 可关闭该输入框）。
 只依赖控件矩形（`LastItemRect`）的代码不受影响——开关整行（标签+滑块）和滑条
 全宽矩形的记录方式与原版一致。
 
@@ -233,7 +234,8 @@ api.AddHotkey(VK_F9, OnScreenshot, nullptr);   // 仅按下沿触发
 - 菜单**关闭**时：按键匹配注册热键 → 触发回调，该键被吞（游戏收不到）。
 - 菜单**打开**时：注册热键**保持生效**（截图、摄影模式开关这类元功能在菜单期间也
   要可用），分发后吞键、不会进菜单控件。
-- 框架呼出键（默认 F8，可在框架设置页改，存 `PBZFM.ini` 的 `[framework] toggle_key`）
+- 框架呼出键（默认 F8，可在框架设置页改，存在 `Documents\PBZ\PBZFM\PBZFM.ini` 的
+  `[framework] toggle_key`）
   在菜单关闭时**游戏也会收到**——不要把呼出键本身注册为游戏热键。
 - 键位值是 Win32 虚拟键码；schema 页的 `ConfigAddKey` 项在菜单内点击后按任意键
   完成捕获，无需你写捕获逻辑。
@@ -268,6 +270,36 @@ en-US 表 → 查不到原样显示。因此：
   目录属于框架包、框架更新会覆盖——欢迎把条目 PR 到本仓库 `assets/languages/`，
   随框架内置。
 
+### 如何让模组跟随框架界面语言（0.8.0 / API v5）
+
+想让自己的界面语言与菜单保持一致，**读取框架导出的已解析语言标签**，不要解析
+框架的 ini：
+
+```cpp
+// api.GetLanguage 在 v5 之前的框架上为 NULL——可选导出，调用前判空。
+const char* FrameworkLanguage(const PBZFM_Api& api) {
+    return (api.GetLanguage ? api.GetLanguage() : nullptr);
+}
+
+// 每帧（你的 tick 或渲染回调）轮询，与上次的值比较；变了就切换自己的文案。
+const char* now = FrameworkLanguage(api);
+if (now && (!myLang || std::strcmp(now, myLang) != 0)) {
+    myLang = now;                 // 指向框架内部字符串，后台存副本
+    ApplyMyLanguage(myLang);      // 用你自己的方式换表/换字体
+}
+```
+
+- 返回值是**已解析**的界面语言，只会是 `zh-CN` / `en-US` / `ja-JP` / `ko-KR`：
+  配置里的 `language = auto` 已按系统语言解析成具体标签，**永远不会返回 `auto`**；
+  框架还没加载语言表时返回 `en-US`，**永远不会返回 NULL 或空串**。
+- **没有语言变更回调**：每帧轮询即可实时跟随（设置页切换语言后下一帧就变）。
+  返回值指向框架内部字符串，需要长期保存请自行拷贝。
+- **不要解析框架的 `PBZFM.ini`**：`language = auto` 时 ini 值不等于实际生效语言；
+  0.7.6 起用户实例在 `Documents\PBZ\PBZFM\PBZFM.ini`，模组目录里那份已不存在（旧
+  写法轮询 `Mods\PBZFM\PBZFM.ini` 只会读不到并回退）。
+- 旧框架上 `api.GetLanguage` 为 NULL：判空后回退到你自己的默认语言（例如
+  `GetUserDefaultUILanguage`），不要因为缺少这个可选导出而放弃加载整个菜单。
+
 ### 分发与文件落点
 
 - 你的模组按普通 UE4SS C++ 模组打包：`ue4ss\Mods\<你的模组>\{dlls\xxx.dll,
@@ -277,7 +309,7 @@ en-US 表 → 查不到原样显示。因此：
 | 文件 | 位置 |
 | --- | --- |
 | 框架本体 | `ue4ss\Mods\PBZFM\dlls\PBZFM.dll` |
-| 框架配置（呼出键 / 语言 / UI 缩放与不透明度 / 主题 / 面板布局 / 上次页签） | `Documents\PBZ\PBZFM\PBZFM.ini`（用户态；包内 `Mods\PBZFM\PBZFM.ini` 只是只读出厂默认） |
+| 框架配置（呼出键 / 语言 / UI 缩放与不透明度 / 主题 / 面板布局 / 上次页签） | `Documents\PBZ\PBZFM\PBZFM.ini`（唯一写入点，只存与模板不同的键；包内 `Mods\PBZFM\PBZFM.default.ini` 是只读出厂模板，升级会替换它） |
 | 你的设置数据 | `Documents\PBZ\PBZFM\data\<store>.json` |
 | 翻译表 | `ue4ss\Mods\PBZFM\languages\<lang>.json` |
 | 日志（排障先看） | `Documents\PBZ\Logs\PBZFM.log`（不可写时回落 `Mods\PBZFM\PBZFM.log`） |
@@ -285,8 +317,11 @@ en-US 表 → 查不到原样显示。因此：
 
 0.7.0 起全部可写状态在用户态目录（`Documents\PBZ\PBZFM\`）：模组目录被模组管理器
 （Vortex）部署监管，运行时写入会触发"文件在管理器外被修改"，重部署还会还原文件——
-所以框架不再改动模组目录里的任何文件。0.6.x 的旧位置文件（`Mods\PBZFM\PBZFM.ini`、
-`Mods\PBZFM\data\<store>.json`）首次运行自动 copy-once 迁移，原文件保留不动。
+所以框架不再改动模组目录里的任何文件。0.7.6 把配置拆成"随包只读模板
+`Mods\PBZFM\PBZFM.default.ini` + `Documents\PBZ\PBZFM\PBZFM.ini` 增量实例"（实例只存
+与模板不同的键，删掉实例即恢复出厂）；0.7.5 写在 `Mods\PBZFM\PBZFM.ini` 的旧实例只在
+没有新实例时被读取一次，转成增量后原文件保留不动。0.6.x 的旧位置 store
+（`Mods\PBZFM\data\<store>.json`）首次运行自动 copy-once 迁移，原文件保留不动。
 `Documents` 不可写时整体回落到模组目录（与日志同一兜底策略），行为退回 0.6.x。
 
 另有 `PBZFM_IsMenuOpen()` 供客户端轮询菜单开关（0.4.0 起更推荐上面的 `OnMenuEvent` 事件）；

@@ -491,6 +491,27 @@ int main(int argc, char** argv) {
         }
     }
 
+    // 0.7.5: the regression must never touch the real user state. Test builds
+    // honour PBZFM_STATE_DIR (paths.cpp) and the host pins it to its own
+    // throwaway build directory, so schema stores/fonts/screenshots land here
+    // and vanish with the temp build tree.
+    {
+        wchar_t selfW[MAX_PATH]{};
+        GetModuleFileNameW(nullptr, selfW, MAX_PATH);
+        std::wstring selfDirW = selfW;
+        const size_t wsep = selfDirW.find_last_of(L"\\/");
+        if (wsep != std::wstring::npos) selfDirW.resize(wsep);
+        SetEnvironmentVariableW(L"PBZFM_STATE_DIR", selfDirW.c_str());
+        // 0.7.6: PBZFM_LEGACY_INI now pins 0.7.5's mod-folder instance, i.e. the
+        // migration SOURCE. Keep it inside the build tree so the regression never
+        // reads the developer's real install. It normally does not exist here
+        // (=> "fresh install": template defaults, nothing written); create a file
+        // there to exercise the legacy migration path.
+        CreateDirectoryW((selfDirW + L"\\legacy").c_str(), nullptr);
+        SetEnvironmentVariableW(L"PBZFM_LEGACY_INI", (selfDirW + L"\\legacy\\PBZFM.ini").c_str());
+        Log("user state pinned to the build dir (PBZFM_STATE_DIR)");
+    }
+
     g_dll = LoadLibraryW(L"PBZFM.dll");
     if (!g_dll) {
         Log("LoadLibrary(PBZFM.dll) failed err=%lu", GetLastError());
@@ -539,10 +560,16 @@ int main(int argc, char** argv) {
     SetTimer(g_hwnd, 14, 7700, nullptr);  // shot 05_settings_page
     SetTimer(g_hwnd, 10, 8400, nullptr);  // F8 close
     SetTimer(g_hwnd, 11, 9600, nullptr);  // F9 demo hotkey
-    SetTimer(g_hwnd, 15, 9800, nullptr);  // F8 open (passthrough scenario, real input only)
+    SetTimer(g_hwnd, 15, 9800, nullptr);  // F8 open (passthrough scenario; H-A probe in synthetic)
     SetTimer(g_hwnd, 16, 10600, nullptr); // Ctrl+Alt+F9 chord -> borrow window opens
     SetTimer(g_hwnd, 17, 12200, nullptr); // grace (1 s) elapsed + move -> isolation resumed
     SetTimer(g_hwnd, 18, 12600, nullptr); // F8 close
+    // 0.7.7 H-A, synthetic only: resize while the menu is open, then reopen so the
+    // probe runs against the new swapchain size (all no-ops on real input runs).
+    SetTimer(g_hwnd, 23, 10300, nullptr); // resize 1280x720 -> 1024x600
+    SetTimer(g_hwnd, 24, 11000, nullptr); // F8 close
+    SetTimer(g_hwnd, 25, 11700, nullptr); // F8 reopen (probe at the new size)
+    SetTimer(g_hwnd, 26, 12400, nullptr); // F8 close
     SetTimer(g_hwnd, 12, 13500, nullptr); // shot 04_closed + finish
 
     MSG msg;
@@ -636,7 +663,14 @@ int main(int argc, char** argv) {
                     }
                     break;
                 case 15:
-                    if (g_synthetic) break;   // the synthetic channel bypasses the hooks
+                    if (g_synthetic) {
+                        // 0.7.7 H-A: open once at the original size, resize while
+                        // the menu is visible, then reopen and let the probe log
+                        // the new geometry (see cases 23-26).
+                        Log("F8 (open, H-A resize probe: original geometry)");
+                        if (pfnToggleMenu) pfnToggleMenu(true);
+                        break;
+                    }
                     Log("F8 (open, passthrough scenario)");
                     SendKey(VK_F8);
                     break;
@@ -670,6 +704,31 @@ int main(int argc, char** argv) {
                     if (g_synthetic) break;
                     Log("F8 (close, passthrough scenario)");
                     SendKey(VK_F8);
+                    break;
+                // 0.7.7 H-A (synthetic only): resize the "game" window while the
+                // menu is open. ResizeSwapchain must drop the probe's staging
+                // texture; the reopen below proves the next readback matches the
+                // new size (no CopyResource failure, scan bounds = new size).
+                case 23:
+                    if (!g_synthetic) break;
+                    Log("resize game window 1280x720 -> 1024x600 (H-A probe)");
+                    SetWindowPos(g_hwnd, nullptr, 0, 0, 1024, 600,
+                                 SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE);
+                    break;
+                case 24:
+                    if (!g_synthetic) break;
+                    Log("F8 (close after resize)");
+                    if (pfnToggleMenu) pfnToggleMenu(false);
+                    break;
+                case 25:
+                    if (!g_synthetic) break;
+                    Log("F8 (reopen, H-A probe at the new size)");
+                    if (pfnToggleMenu) pfnToggleMenu(true);
+                    break;
+                case 26:
+                    if (!g_synthetic) break;
+                    Log("F8 (close, H-A probe done)");
+                    if (pfnToggleMenu) pfnToggleMenu(false);
                     break;
                 case 19: {
                     g_shutdownPolls++;

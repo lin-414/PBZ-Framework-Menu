@@ -1,5 +1,6 @@
 #include "input.h"
 #include "common.h"
+#include "overlay.h"
 #include "registry.h"
 #include <imgui.h>
 #include <algorithm>
@@ -28,14 +29,17 @@ void NoteDropLocked(unsigned n) {
 }
 
 // Lock held: evict the least harmful queued event to make room. Move (position
-// only) first, then wheel, then a down-edge. Up-edges are never evicted: losing
-// one leaves a key/button logically pressed in ImGui.
+// only) first, then wheel, then a typed character, then a down-edge. Up-edges
+// are never evicted: losing one leaves a key/button logically pressed in ImGui.
 bool EvictForRoomLocked() {
     for (auto it = g_queue.begin(); it != g_queue.end(); ++it) {
         if (it->type == InputEvent::Move) { g_queue.erase(it); return true; }
     }
     for (auto it = g_queue.begin(); it != g_queue.end(); ++it) {
         if (it->type == InputEvent::Wheel) { g_queue.erase(it); return true; }
+    }
+    for (auto it = g_queue.begin(); it != g_queue.end(); ++it) {
+        if (it->type == InputEvent::Char) { g_queue.erase(it); return true; }
     }
     for (auto it = g_queue.begin(); it != g_queue.end(); ++it) {
         if ((it->type == InputEvent::Key || it->type == InputEvent::Btn) && it->down) {
@@ -50,7 +54,8 @@ void Push(const InputEvent& e) {
     std::lock_guard<std::mutex> lock(g_queueMutex);
     if (g_queue.size() >= kQueueMax) {
         if (!EvictForRoomLocked()) {
-            bool upEdge = (e.type == InputEvent::Key || e.type == InputEvent::Btn) && !e.down;
+            bool upEdge = (e.type == InputEvent::Key || e.type == InputEvent::Btn ||
+                           e.type == InputEvent::Char) && !e.down;
             // L1: an all-up-edge queue cannot happen from a balanced stream, but
             // if it does keep the newest up-edge (the current state) and drop the
             // oldest one; otherwise keep the old transitions and drop this event.
@@ -83,6 +88,49 @@ void PushMove(float x, float y) {
     e.wx = x;
     e.wy = y;
     g_queue.push_back(e);
+}
+
+// ---- 渲染线程心跳 + 钩子侧熔断 ---------------------------------------------
+// 菜单打开 = LL 钩子吞掉全部键鼠；渲染线程是唯一能解除吞食的一方（消费队列、
+// 响应 F8/Esc）。旧代码在渲染线程死掉或卡死（模组 OnMenuEvent / 页面回调、字体
+// 重建、配置保存……）时会把键鼠永久吞死，用户只能强杀游戏。心跳约定：菜单打开
+// 期间渲染线程每帧在消费完输入后 PUMP 一次；钩子侧发现超过 2s 没有心跳即判定
+// 消费方已死，停止吞食并请求渲染线程交还 Raw Input（M-C：rawState/rawList 只有
+// 渲染线程这一个写者，钩子线程不直接改）。画面可能仍冻结（钩子线程不碰窗口，
+// 跨线程 ShowWindow 会阻塞，绝不在这里做），但键鼠立刻还给系统，呼救键不再被吞。
+constexpr long long kHeartbeatTimeoutMs = 2000;
+std::atomic<long long> g_hbArmedAt{ 0 };   // QPC of the menu open (grace reference)
+std::atomic<long long> g_hbLast{ 0 };      // QPC of the last consumed input frame
+
+long long QpcNowMs() {
+    LARGE_INTEGER f{}, c{};
+    static long long freq = (QueryPerformanceFrequency(&f), f.QuadPart);
+    QueryPerformanceCounter(&c);
+    return c.QuadPart * 1000LL / (freq ? freq : 1);
+}
+
+// Hook thread only. True when the menu claims to be open but nobody has
+// consumed input for longer than the grace window (never pumped since open
+// counts too: armedAt then plays the role of the last heartbeat).
+bool HeartbeatStale() {
+    const long long now = QpcNowMs();
+    const long long last = g_hbLast.load(std::memory_order_acquire);
+    const long long armed = g_hbArmedAt.load(std::memory_order_acquire);
+    const long long reference = last > armed ? last : armed;
+    if (!reference) return false;   // nothing armed yet (pre-init safety)
+    return now - reference > kHeartbeatTimeoutMs;
+}
+
+// Hook thread. Hand the machine back to the user: raise the overlay's restore
+// request and drop the menu-open flag so both hooks stop swallowing. The render
+// thread (single writer of the raw-input state) performs the actual restore on
+// its next tick. The overlay window may keep showing a frozen frame - cosmetic
+// only (rebuild/exit cleans it up).
+void EmergencyDisarm() {
+    Log("[input] ERROR: menu is open but input has not been consumed for %d ms - "
+        "force-restoring keyboard/mouse (menu UI is likely frozen; press the "
+        "toggle key to return to normal)", (int)kHeartbeatTimeoutMs);
+    OverlayEmergencyInputRestore();   // overlay.cpp: restore request + g_menuOpen=false
 }
 
 HANDLE g_hookThread = nullptr;
@@ -335,6 +383,13 @@ LRESULT CALLBACK KbProc(int code, WPARAM w, LPARAM l) {
     // flag left set after the menu closed can never swallow gameplay keys.
     static bool ptWasOpen = false;
     bool menuOpenNow = g_menuOpen.load(std::memory_order_relaxed);
+    // Fail-safe: the menu claims input but nobody has consumed any for >2 s -
+    // the render thread is dead or wedged. Restore the user's keyboard instead
+    // of stranding it (see HeartbeatStale for the contract).
+    if (menuOpenNow && HeartbeatStale()) {
+        EmergencyDisarm();
+        menuOpenNow = false;
+    }
     // Menu-open edge: fold in the modifiers held before the open (they were
     // passed while closed, so the async state is accurate for them).
     if (menuOpenNow && !ptWasOpen) g_ptMods |= PtAsyncMods();
@@ -460,12 +515,36 @@ LRESULT CALLBACK KbProc(int code, WPARAM w, LPARAM l) {
         e.down = !up;
         Push(e);
     }
+    // Text channel: the hook ate the stroke before the IME ever saw it, so the
+    // menu produces layout characters itself (down edges, printable only) - the
+    // equivalent of imgui_impl_win32 forwarding WM_CHAR. Without this, InputText
+    // widgets can never receive typing and the IME cannot even be toggled to
+    // English (its toggle keys are swallowed too, by design).
+    if (!up) {
+        wchar_t wch[2]{};
+        const int n = VkToChars(vk, s->scanCode, g_ptMods, wch);
+        if (n > 0) {
+            InputEvent e{};
+            e.type = InputEvent::Char;
+            e.down = false;
+            e.wch[0] = wch[0];
+            e.wch[1] = n > 1 ? wch[1] : L'\0';
+            Push(e);
+        }
+    }
     return 1;
 }
 
 LRESULT CALLBACK MouseProc(int code, WPARAM w, LPARAM l) {
     if (code < 0 || !g_running) return CallNextHookEx(g_mouseHook, code, w, l);
-    if (!g_menuOpen.load(std::memory_order_relaxed)) {
+    bool menuOpenNow = g_menuOpen.load(std::memory_order_relaxed);
+    // Fail-safe twin of the keyboard hook's check (input may arrive through
+    // either hook while the consumer is gone).
+    if (menuOpenNow && HeartbeatStale()) {
+        EmergencyDisarm();
+        menuOpenNow = false;
+    }
+    if (!menuOpenNow) {
         g_moveTrack.valid = false;   // rebase on the next open
         return CallNextHookEx(g_mouseHook, code, w, l);
     }
@@ -679,6 +758,46 @@ void InputPushMoveScreen(int screenX, int screenY) {
     e.wx = (float)screenX;
     e.wy = (float)screenY;
     Push(e);
+}
+
+void InputPushCharWchar(wchar_t c) {
+    if (c < 0x20) return;   // control chars ride the Key events (Enter/Backspace/Esc)
+    InputEvent e{};
+    e.type = InputEvent::Char;
+    e.down = false;
+    e.wch[0] = c;
+    e.wch[1] = L'\0';
+    Push(e);
+}
+
+// Public heartbeat pumps (see the anonymous-namespace block above for the
+// contract). QpcNowMs/HeartbeatStale/EmergencyDisarm stay hook-thread-internal.
+void InputArmHeartbeat() {
+    g_hbArmedAt.store(QpcNowMs(), std::memory_order_release);
+}
+
+void InputPumpHeartbeat() {
+    g_hbLast.store(QpcNowMs(), std::memory_order_release);
+}
+
+int VkToChars(UINT vk, UINT scanCode, unsigned mods, wchar_t out[2]) {
+    out[0] = out[1] = L'\0';
+    if (mods & 0x1u) return 0;   // Ctrl+key is shortcut semantics, never text
+    BYTE state[256]{};
+    if (mods & 0x2u) state[VK_SHIFT] = 0x80;
+    // Type with the layout of the window the user is actually on (the game),
+    // not the hook thread's own.
+    HKL hkl = GetKeyboardLayout(0);
+    if (const HWND fg = GetForegroundWindow())
+        hkl = GetKeyboardLayout(GetWindowThreadProcessId(fg, nullptr));
+    wchar_t buf[8]{};
+    const int n = ToUnicodeEx(vk, scanCode, state, buf, 8, 0, hkl);
+    if (n <= 0) return 0;   // dead key / no mapping for this layout
+    int written = 0;
+    for (int i = 0; i < n && written < 2; ++i) {
+        if (buf[i] >= 0x20) out[written++] = buf[i];
+    }
+    return written;
 }
 
 void InputSetPassthrough(const std::vector<HotkeyChord>& chords, bool replay) {
