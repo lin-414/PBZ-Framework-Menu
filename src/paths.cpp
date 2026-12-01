@@ -26,7 +26,53 @@ static std::wstring DocumentsStateDir() {
     return dir;
 }
 
+std::wstring ConfigTemplatePath() {
+    // 0.7.6: a name of its own, so installing a new version can never overwrite
+    // the player's PBZFM.ini (0.7.5 wrote exactly that file into this folder).
+    return RootFile(L"PBZFM.default.ini");
+}
+
+std::wstring ConfigUserIniPath() {
+#if PBZFM_TEST_HOOKS
+    // Test builds only: the host pins writable state to its throwaway build
+    // directory, so the regression never reads or writes the real Documents ini.
+    wchar_t env[MAX_PATH]{};
+    if (GetEnvironmentVariableW(L"PBZFM_STATE_DIR", env, MAX_PATH) > 0 && env[0])
+        return std::wstring(env) + L"\\PBZFM.ini";
+#endif
+    // Pure path: no CreateDirectory here. Probing for the instance must not
+    // resurrect the folder the player just deleted; SaveDelta() creates it on
+    // the first real save.
+    PWSTR docs = nullptr;
+    if (FAILED(SHGetKnownFolderPath(FOLDERID_Documents, 0, nullptr, &docs)))
+        return UserStateDir() + L"\\PBZFM.ini";
+    std::wstring dir = docs;
+    CoTaskMemFree(docs);
+    return dir + L"\\PBZ\\PBZFM\\PBZFM.ini";
+}
+
+std::wstring LegacyModConfigIniPath() {
+#if PBZFM_TEST_HOOKS
+    // Test builds only: keep the migration source inside the host's temp tree.
+    wchar_t env[MAX_PATH]{};
+    if (GetEnvironmentVariableW(L"PBZFM_LEGACY_INI", env, MAX_PATH) > 0 && env[0]) return env;
+#endif
+    // 0.7.5's live instance, beside the mod. Read-only in 0.7.6.
+    return RootFile(L"PBZFM.ini");
+}
+
 static std::wstring ResolveUserStateDir() {
+#if PBZFM_TEST_HOOKS
+    // Test builds only: the host regression pins writable state to a throwaway
+    // directory through the environment BEFORE LoadLibrary (an exported setter
+    // would be too late - the render thread may resolve this first). Ship builds
+    // ignore it entirely.
+    wchar_t env[MAX_PATH]{};
+    if (GetEnvironmentVariableW(L"PBZFM_STATE_DIR", env, MAX_PATH) > 0 && env[0]) {
+        Log("[paths] user state dir pinned by PBZFM_STATE_DIR (test build): %ls", env);
+        return env;
+    }
+#endif
     std::wstring d = DocumentsStateDir();
     if (d.empty()) {
         // Same policy as the log: a Documents location that cannot be used

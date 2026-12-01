@@ -5,7 +5,7 @@
   "screenshot": "Capture screen",
   "shot_saved": "Saved to the Screenshots folder",
   "passthrough": "Screenshot-tool passthrough",
-  "passthrough_hint": "While the menu is open, the first press of these chords opens an input borrow (no visual change is normal) and the SECOND press reaches PixPin/NVIDIA for real (the camera stays frozen); isolation resumes when you return to the game. Configure passthrough_keys in PBZFM.ini [framework], comma-separated, e.g. Ctrl+P, Alt+F1",
+  "passthrough_hint": "While the menu is open, the first press of these chords opens an input borrow (no visual change is normal) and the SECOND press reaches PixPin/NVIDIA for real (the camera stays frozen); isolation resumes when you return to the game. Configure passthrough_keys in the framework settings page (or [framework] in Documents\\PBZ\\PBZFM\\PBZFM.ini), comma-separated, e.g. Ctrl+P, Alt+F1",
   "passthrough_add": "Add chord",
   "passthrough_edit_tip": "Click, then press a new chord (Ctrl/Shift/Alt; Win is not supported)",
   "passthrough_del_tip": "Remove",
@@ -16,6 +16,7 @@
   "sec_demo": "Demo settings",
   "sec_keys": "Key bindings",
   "language": "Language",
+  "lang_auto": "Follow system",
   "ui_scale": "UI scale",
   "ui_opacity": "Opacity",
   "fov": "Field of view (FOV)",
@@ -30,6 +31,7 @@
   "save": "Save settings",
   "close_menu": "Close menu (Esc)",
   "saved": "Saved to PBZFM.ini",
+  "save_failed": "Save failed: cannot write to the config folder (Documents\\PBZ\\PBZFM). Settings stay active for this session but are lost on restart",
   "theme": "Theme",
   "theme_builtin": "Ink & Gold",
   "select_hint": "Pick a category on the left",
@@ -44,5 +46,7 @@
   "font": "Font",
   "font_system": "System default",
   "font_size": "Font size",
+  "capture_exclude": "Hide menu from capture",
+  "capture_exclude_hint": "On: OBS/screenshots cannot see the menu, but NVIDIA Instant Replay/ShadowPlay turns itself off when it detects this protected window. Keep it off (default) when using Instant Replay.",
   "font_dir_hint": "Drop .ttf/.otf files into the game's fonts folder or Documents\\PBZ\\PBZFM\\fonts"
 }

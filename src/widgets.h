@@ -33,17 +33,21 @@ bool Switch(const char* label, bool* v, float dt);
 
 // Filled-track sliders (schema ints/floats + framework settings + mod API).
 // Same footprint as the stock widgets (full-width frame, label inside left,
-// value inside right); Ctrl+click opens a small text-input popup like the
-// stock slider's editor. Returns true when the value changed. While an edit
-// is in progress the track item is MarkItemEdited()d, so IsItemDeactivatedAfterEdit()
-// commits exactly like a stock slider (drag = live preview, release = commit).
+// value inside right); Ctrl+click turns the track into the stock in-place text
+// field (TempInput*: the opening click focuses it, Enter/Tab commits, Esc or a
+// click outside cancels) and typed values are always clamped to [mn, mx].
+// Returns true when the value changed. While an edit is in progress the track
+// item is MarkItemEdited()d, so IsItemDeactivatedAfterEdit() commits exactly
+// like a stock slider (drag = live preview, release = commit; the text field
+// commits when it closes).
 //
 // Width: full available width unless the caller sets one (ImGui::SetNextItemWidth
 // is honored) - pages that want [slider][reset] rows size the track themselves.
 //
 // `flags` mirrors ImGuiSliderFlags bits (v4 mod API passes them through);
 // ImGuiSliderFlags_Logarithmic maps mouse position linearly onto a log value
-// scale (mn/mx must be positive); other bits are accepted and ignored.
+// scale (mn/mx must be positive), ImGuiSliderFlags_NoInput disables the
+// Ctrl+click text field; other bits are accepted and ignored.
 bool SliderFloat(const char* label, float* v, float mn, float mx,
                  const char* fmt = "%.3f", float dt = 0.0f);
 bool SliderInt(const char* label, int* v, int mn, int mx, float dt = 0.0f);

@@ -6,6 +6,7 @@
 
 #include "common.h"
 #include "config.h"
+#include "i18n.h"
 #include "registry.h"
 #include "schema.h"
 #include "textures.h"
@@ -40,6 +41,13 @@ __declspec(dllexport) int PBZFM_GetAbiVersion(void) {
 
 __declspec(dllexport) int PBZFM_GetApiVersion(void) {
     return PBZFM_API_VERSION;
+}
+
+// v5: the RESOLVED UI language ("zh-CN"/"en-US"/"ja-JP"/"ko-KR"). "auto" is a
+// config value only - it never reaches Current(), and the table starts at en-US,
+// so the result is never NULL and never empty. Clients poll this per frame.
+__declspec(dllexport) const char* PBZFM_GetLanguage(void) {
+    return g_i18n.Current();
 }
 
 __declspec(dllexport) int PBZFM_IsMenuOpen(void) {

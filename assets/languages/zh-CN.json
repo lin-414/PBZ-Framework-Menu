@@ -5,7 +5,7 @@
   "screenshot": "截取屏幕",
   "shot_saved": "已保存到 Screenshots 文件夹",
   "passthrough": "截图直通热键",
-  "passthrough_hint": "菜单打开期间按下这些键:第一次开启输入借用(画面不变属正常),再按一次同样的键,PixPin/N卡 即正常截图(期间镜头保持冻结),回到游戏后自动恢复。在 PBZFM.ini [framework] passthrough_keys 配置,逗号分隔,如 Ctrl+P, Alt+F1",
+  "passthrough_hint": "菜单打开期间按下这些键:第一次开启输入借用(画面不变属正常),再按一次同样的键,PixPin/N卡 即正常截图(期间镜头保持冻结),回到游戏后自动恢复。在框架设置页(或 Documents\\PBZ\\PBZFM\\PBZFM.ini 的 [framework] passthrough_keys)配置,逗号分隔,如 Ctrl+P, Alt+F1",
   "passthrough_add": "添加组合键",
   "passthrough_edit_tip": "点击后按下新组合键(可带 Ctrl/Shift/Alt;不支持 Win)",
   "passthrough_del_tip": "删除",
@@ -16,6 +16,7 @@
   "sec_demo": "演示参数",
   "sec_keys": "键位",
   "language": "语言",
+  "lang_auto": "跟随系统",
   "ui_scale": "界面缩放",
   "ui_opacity": "不透明度",
   "fov": "视野 (FOV)",
@@ -30,6 +31,7 @@
   "save": "保存配置",
   "close_menu": "关闭菜单 (Esc)",
   "saved": "已保存到 PBZFM.ini",
+  "save_failed": "保存失败：无法写入配置目录（Documents\\PBZ\\PBZFM）。设置本次运行内仍生效，重启后会丢失",
   "theme": "主题",
   "theme_builtin": "玄墨鎏金",
   "select_hint": "在左侧选择一个分类",
@@ -44,5 +46,7 @@
   "font": "字体",
   "font_system": "系统默认",
   "font_size": "字号",
+  "capture_exclude": "从录屏/截图中隐藏菜单",
+  "capture_exclude_hint": "开启后 OBS/截图工具看不到菜单；NVIDIA 即时重放/ShadowPlay 会因检测到受保护窗口而自动关闭，需要即时重放时请保持关闭（默认）。",
   "font_dir_hint": "把 .ttf/.otf 放入 游戏目录\\fonts 或 Documents\\PBZ\\PBZFM\\fonts"
 }

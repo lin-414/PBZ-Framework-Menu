@@ -95,9 +95,9 @@ void PushMove(float x, float y) {
 // 响应 F8/Esc）。旧代码在渲染线程死掉或卡死（模组 OnMenuEvent / 页面回调、字体
 // 重建、配置保存……）时会把键鼠永久吞死，用户只能强杀游戏。心跳约定：菜单打开
 // 期间渲染线程每帧在消费完输入后 PUMP 一次；钩子侧发现超过 2s 没有心跳即判定
-// 消费方已死，强制恢复 Raw Input 并停止吞食。画面可能仍冻结（钩子线程不碰窗口，
-// 跨线程 ShowWindow 会阻塞，绝不在这里做），但键鼠立刻还给系统，呼出键/F8 也
-// 恢复正常语义，游戏重启前机器不再被搁浅。
+// 消费方已死，停止吞食并请求渲染线程交还 Raw Input（M-C：rawState/rawList 只有
+// 渲染线程这一个写者，钩子线程不直接改）。画面可能仍冻结（钩子线程不碰窗口，
+// 跨线程 ShowWindow 会阻塞，绝不在这里做），但键鼠立刻还给系统，呼救键不再被吞。
 constexpr long long kHeartbeatTimeoutMs = 2000;
 std::atomic<long long> g_hbArmedAt{ 0 };   // QPC of the menu open (grace reference)
 std::atomic<long long> g_hbLast{ 0 };      // QPC of the last consumed input frame
@@ -121,14 +121,16 @@ bool HeartbeatStale() {
     return now - reference > kHeartbeatTimeoutMs;
 }
 
-// Hook thread. Restore the machine to the user: raw input back to the game,
-// menu-open flag down so both hooks stop swallowing. The overlay window may
-// keep showing a frozen frame - cosmetic only (rebuild/exit cleans it up).
+// Hook thread. Hand the machine back to the user: raise the overlay's restore
+// request and drop the menu-open flag so both hooks stop swallowing. The render
+// thread (single writer of the raw-input state) performs the actual restore on
+// its next tick. The overlay window may keep showing a frozen frame - cosmetic
+// only (rebuild/exit cleans it up).
 void EmergencyDisarm() {
     Log("[input] ERROR: menu is open but input has not been consumed for %d ms - "
         "force-restoring keyboard/mouse (menu UI is likely frozen; press the "
         "toggle key to return to normal)", (int)kHeartbeatTimeoutMs);
-    OverlayEmergencyInputRestore();   // overlay.cpp: restores raw input + g_menuOpen=false
+    OverlayEmergencyInputRestore();   // overlay.cpp: restore request + g_menuOpen=false
 }
 
 HANDLE g_hookThread = nullptr;

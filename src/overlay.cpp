@@ -28,6 +28,7 @@
 #include <imgui.h>
 #include <imgui_impl_dx11.h>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -67,6 +68,7 @@ enum RawMouseState {
 struct Overlay {
     HWND hwnd = nullptr;
     bool visible = false;
+    bool captureExcluded = false;   // WDA_EXCLUDEFROMCAPTURE currently applied
     int  w = 0, h = 0;
     // H7: the overlay window class is registered under THIS DLL's module with a
     // process/time-unique name, so a hot-reloaded DLL never inherits the atom of
@@ -111,15 +113,30 @@ struct Overlay {
     LARGE_INTEGER qpcLast{};
     LARGE_INTEGER diagNext{};           // 1 Hz input/present diagnostics while the menu is open
     float presentMaxMs = 0.0f;
+    // 0.7.4 探针：本次打开后已经画了多少帧（前几帧记录 ImDrawData/面板矩形/回读像素）。
+    int framesSinceOpen = 0;
+    bool drawFullLogged = false;   // 淡入完成那一帧的绘制统计只记一次
+    int autoProbeRuns = 0;         // 淡入完成后自动回读像素的次数（上限 2）
+    // H-A: the readback staging texture belongs to the current device/swapchain.
+    // It is released by ResetD3DObjects() (device rebuild / cleanup) and by
+    // ResizeSwapchain() (a stale size makes CopyResource fail silently).
+    ComPtr<ID3D11Texture2D> probeStaging;
     bool gameWasFg = false;            // foreground edge detector for the reclaim watchdog
     LARGE_INTEGER rawWatchNext{};      // periodic raw-input ownership check (4 Hz)
     std::vector<RAWINPUTDEVICE> rawList;   // game's raw-input registrations, saved on open
     RawMouseState rawState = kRawNotStolen;
+    // M-C: the heartbeat fail-safe runs on a hook thread and must not touch
+    // rawState/rawList (only the render thread writes them). It raises this flag;
+    // the render thread performs the restore on its next tick.
+    std::atomic<bool> rawRestoreRequest{ false };
 
     GameWindow* gw = nullptr;
     Config* cfg = nullptr;
     I18n* i18n = nullptr;
-    std::wstring iniPath;   // 0.7.0: the USER ini (Documents\PBZ\PBZFM) - the only file we save to
+    // 0.7.6: the writable user instance (Documents\PBZ\PBZFM\PBZFM.ini) is the
+    // only file we write; `cfgBase` is the template baseline it is a delta of.
+    std::wstring iniPath;
+    const Config* cfgBase = nullptr;
     MenuUi ui;
     HANDLE thread = nullptr;
 };
@@ -379,6 +396,37 @@ bool EncodeOpaqueBgraPng(const unsigned char* bgra, int w, int h, std::vector<un
 
 namespace {
 
+// L-B: the 0.7.4 automatic probe costs two full-screen staging copies + a Map
+// (a forced GPU sync) per menu open, plus ~14 log lines. It is a diagnostic,
+// not a feature, so it is off unless PBZFM_PROBE_RENDER is set. With the
+// variable set the behavior is identical to 0.7.4; PBZFM_PROBE_ALPHA stays a
+// separate switch for the host visual regression (pixel readback only).
+static bool ProbeRenderEnabled() {
+    static const bool on = getenv("PBZFM_PROBE_RENDER") != nullptr;
+    return on;
+}
+
+#ifndef WDA_EXCLUDEFROMCAPTURE
+#define WDA_EXCLUDEFROMCAPTURE 0x00000011
+#endif
+
+// 0.8.3: NVIDIA Instant Replay / ShadowPlay compatibility. The NVIDIA driver
+// enumerates top-level windows and calls GetWindowDisplayAffinity; any window
+// that reports something other than WDA_NONE is treated as protected content and
+// makes the driver pause/disable Instant Replay for the whole process. Therefore
+// the overlay stays WDA_NONE by default, and capture exclusion is opt-in via
+// [framework] capture_exclude - only applied while the menu is actually visible.
+void SetCaptureExclusion(bool on, const char* why) {
+    if (!g_ov.hwnd || g_ov.captureExcluded == on) return;
+    if (SetWindowDisplayAffinity(g_ov.hwnd, on ? WDA_EXCLUDEFROMCAPTURE : WDA_NONE)) {
+        g_ov.captureExcluded = on;
+        Log("[ov] capture exclusion %s (%s)", on ? "on" : "off", why);
+    } else {
+        Log("[ov] WARNING: SetWindowDisplayAffinity(%s) failed err=%lu (%s)",
+            on ? "WDA_EXCLUDEFROMCAPTURE" : "WDA_NONE", GetLastError(), why);
+    }
+}
+
 // Full composited-desktop capture of the game window region: DWM hands us the
 // final image, so the menu overlay itself is in the shot - N卡/PixPin style
 // global tools cannot run while the menu owns the input, this is the escape.
@@ -388,9 +436,11 @@ static void CaptureGameScreen() {
 
     std::vector<unsigned char> png;
     bool ok = false;
-    // 覆盖窗平时被排除出采集（见 CreateOverlayWindow），但框架自己的截图要
-    // "含菜单界面本身"，所以这里临时放开，拍完立刻恢复。
-    const bool hadExclusion = g_ov.hwnd && SetWindowDisplayAffinity(g_ov.hwnd, WDA_NONE) != 0;
+    // 0.8.3: capture exclusion is opt-in and only active while the menu is
+    // visible; the built-in screenshot deliberately includes the menu, so drop
+    // it for the BitBlt and restore it afterwards.
+    const bool hadExclusion = g_ov.captureExcluded;
+    if (hadExclusion) SetCaptureExclusion(false, "built-in screenshot");
     HDC screen = GetDC(nullptr);
     if (screen) {
         HDC mem = CreateCompatibleDC(screen);
@@ -413,7 +463,7 @@ static void CaptureGameScreen() {
         DeleteDC(mem);
         ReleaseDC(nullptr, screen);
     }
-    if (hadExclusion) SetWindowDisplayAffinity(g_ov.hwnd, WDA_EXCLUDEFROMCAPTURE);
+    if (hadExclusion) SetCaptureExclusion(true, "built-in screenshot done");
     if (!ok) {
         Log("[ov] screenshot FAILED (%dx%d)", gw->w, gw->h);
         return;
@@ -492,22 +542,14 @@ bool CreateOverlayWindow() {
         UnregisterOverlayWindowClass();
         return false;
     }
+    g_ov.captureExcluded = false;   // fresh window: affinity is WDA_NONE
     Log("[ov] overlay window created (%dx%d at %d,%d, class=%ls)", g_ov.w, g_ov.h, g_ov.gw->x, g_ov.gw->y, cls);
 
-    // 把覆盖窗排除出所有采集 API。实机 2026-11-05：N 卡把我们的顶层覆盖窗当成
-    // "正在被录制的窗口"，于是按 F8 让菜单消失时它会自动结束录制。排除之后录制目标
-    // 只剩游戏本身，菜单显隐不再影响录制。Win10 2004+ 才支持，失败只记一行。
-#ifndef WDA_EXCLUDEFROMCAPTURE
-#define WDA_EXCLUDEFROMCAPTURE 0x00000011
-#endif
-    if (getenv("PBZFM_NO_CAPTURE_EXCLUSION")) {
-        Log("[ov] capture exclusion DISABLED via PBZFM_NO_CAPTURE_EXCLUSION (host visual regression only)");
-    } else if (SetWindowDisplayAffinity(g_ov.hwnd, WDA_EXCLUDEFROMCAPTURE)) {
-        Log("[ov] overlay excluded from capture (WDA_EXCLUDEFROMCAPTURE)");
-    } else {
-        Log("[ov] WARNING: SetWindowDisplayAffinity failed err=%lu - the menu will show up in recordings",
-            GetLastError());
-    }
+    // 0.8.3: do NOT set WDA_EXCLUDEFROMCAPTURE at creation. A hidden-but-marked
+    // overlay is enough for the NVIDIA driver to refuse Instant Replay for the
+    // whole process (see SetCaptureExclusion). Default is WDA_NONE; the setting
+    // is applied only while the menu is visible if the user opted in.
+    Log("[ov] overlay capture affinity: WDA_NONE (NVIDIA Instant Replay compatible)");
     return true;
 }
 
@@ -580,6 +622,9 @@ bool ResizeSwapchain(int w, int h) {
     }
     g_ov.w = w;
     g_ov.h = h;
+    // H-A: the staging texture must match the new back buffer exactly; keeping
+    // the old one would make CopyResource fail on every probe.
+    g_ov.probeStaging.Reset();
     g_ov.rtv.Reset();
     EnsureRtv();
     Log("[ov] swapchain resized to %dx%d", w, h);
@@ -747,7 +792,10 @@ bool AddFontSet(float baseSize) {
     static const char* const kFallback = "C:/Windows/Fonts/segoeui.ttf";
     static const char* const kYaheiBold = "C:/Windows/Fonts/msyhbd.ttc";
     static const char* const kMalgunBold = "C:/Windows/Fonts/malgunbd.ttf";
-    const bool koreanUi = g_ov.cfg && g_ov.cfg->language == "ko-KR";
+    // L-D: judge by the *effective* language, not the raw ini value - with
+    // "auto" (or an unknown tag, which resolves to en-US) cfg.language alone
+    // never says ko-KR even when the system language made Korean the active UI.
+    const bool koreanUi = g_ov.i18n && strcmp(g_ov.i18n->Current(), "ko-KR") == 0;
     const char* primary = koreanUi ? kMalgun : kYahei;
     const char* primaryBold = koreanUi ? kMalgunBold : kYaheiBold;
     const char* other = koreanUi ? kYahei : kMalgun;   // merged for the other script
@@ -848,7 +896,29 @@ bool InitImGui() {
 
 void SetVisible(bool v);   // defined below RenderFrame; used by device rebuild
 
+// 0.7.6: one writable target (Documents\PBZ\PBZFM\PBZFM.ini), written as a delta
+// against the shipped template. A failed write must never look like a
+// successful one: no "saved" line, no success toast, and the in-memory values
+// stay valid for this run. The close path saves silently, so its failure is
+// stashed and the next menu open reports it once.
+bool SaveConfig(const char* why, bool toast) {
+    if (!g_ov.cfg || !g_ov.cfgBase) return false;
+    if (g_ov.cfg->SaveDelta(g_ov.iniPath, *g_ov.cfgBase)) {
+        Log("[ov] config saved (%s): %ls", why, g_ov.iniPath.c_str());
+        g_ov.ui.pendingSaveFailed = false;
+        if (toast) g_ov.ui.PushToast(g_ov.i18n ? g_ov.i18n->T("saved") : "Saved");
+        return true;
+    }
+    Log("ERROR: config save failed (%s): %ls - the user config folder is not writable; "
+        "this run keeps the new settings in memory, they will be lost on restart",
+        why, g_ov.iniPath.c_str());
+    if (toast) g_ov.ui.PushToast(g_ov.i18n ? g_ov.i18n->T("save_failed") : "Save failed");
+    else g_ov.ui.pendingSaveFailed = true;
+    return false;
+}
+
 void ResetD3DObjects() {
+    g_ov.probeStaging.Reset();   // H-A: bound to the device being torn down
     g_ov.rtv.Reset();
     g_ov.fsVs.Reset();
     g_ov.fsPs.Reset();
@@ -1063,8 +1133,7 @@ void RenderFrame() {
     DrawMenu(*g_ov.cfg, *g_ov.i18n, g_ov.ui, dt);
     if (g_ov.ui.requestSave) {
         g_ov.ui.requestSave = false;
-        g_ov.cfg->Save(g_ov.iniPath);
-        Log("[ov] config saved (menu action)");
+        SaveConfig("menu action", true);
     }
     if (g_ov.ui.requestScreenshot) {
         g_ov.ui.requestScreenshot = false;
@@ -1083,6 +1152,39 @@ void RenderFrame() {
     }
 
     ImGui::Render();
+
+    // ---- 0.7.4 探针：区分"没画"与"画了但看不见" ----
+    // 默认关闭（L-B：PBZFM_PROBE_RENDER=1 才输出，见 ProbeRenderEnabled）。
+    // 打开后的前三帧记录 ImDrawData 规模、Begin() 实际采用的面板矩形与不透明度、
+    // 覆盖窗可见性/置顶状态；淡入完成（openT=1）那一帧再记一次，随后回读背缓冲像素。
+    // 一条日志就能把问题钉死：
+    //   vtx=0                     -> 这一帧 ImGui 什么都没生成（没画）
+    //   矩形为 0 / 落在屏幕外      -> 布局把面板摆丢了
+    //   vtx>0 但回读像素全 0       -> 画进了缓冲，可表面仍是全透明（混合被吞）
+    //   vtx>0 且回读有非零值       -> 表面没问题，是系统合成/显示层面没显示出来
+    auto LogDrawProbe = [](const char* tag, const ImDrawData* d) {
+        Log("[ov] draw%s: cmds=%d vtx=%d idx=%d panel=(%.0f,%.0f %.0fx%.0f) alpha=%.2f "
+            "openT=%.2f uiScale=%.2f disp=%.0fx%.0f windowVisible=%d topmost=%d",
+            tag, d ? d->CmdListsCount : -1, d ? d->TotalVtxCount : -1, d ? d->TotalIdxCount : -1,
+            g_ov.ui.panelRect[0], g_ov.ui.panelRect[1], g_ov.ui.panelRect[2], g_ov.ui.panelRect[3],
+            g_ov.ui.panelAlpha, g_ov.ui.openT, g_ov.cfg ? g_ov.cfg->uiScale : 0.0f,
+            (float)g_ov.w, (float)g_ov.h,
+            IsWindowVisible(g_ov.hwnd) ? 1 : 0,
+            (GetWindowLongPtrW(g_ov.hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) ? 1 : 0);
+    };
+    const int frameIdx = g_ov.framesSinceOpen;
+    const ImDrawData* dd = ImGui::GetDrawData();
+    const bool probeOn = ProbeRenderEnabled();
+    if (probeOn && frameIdx < 3) {
+        ++g_ov.framesSinceOpen;
+        char tag[12];
+        snprintf(tag, sizeof(tag), "#%d", frameIdx);
+        LogDrawProbe(tag, dd);
+    }
+    if (probeOn && !g_ov.drawFullLogged && g_ov.ui.openT >= 1.0f) {
+        g_ov.drawFullLogged = true;
+        LogDrawProbe("#full", dd);
+    }
 
     ID3D11RenderTargetView* rtv = g_ov.rtv.Get();
     const float clear[4] = { 0.0f, 0.0f, 0.0f, 0.0f };
@@ -1104,11 +1206,17 @@ void RenderFrame() {
     LARGE_INTEGER p0{}, p1{};
     QueryPerformanceCounter(&p0);
     // PBZFM_PROBE_ALPHA=1: read back a few surface pixels (host visual regression
-    // only) - logs straight RGBA straight after the premul pass.
+    // only) - logs straight BGRA right after the premul pass.
     static bool probe = getenv("PBZFM_PROBE_ALPHA") != nullptr;
     static int probeRuns = 0;
-    static ComPtr<ID3D11Texture2D> probeStaging;
-    if (probe && probeRuns < 5 && g_ov.visible && g_ov.dev && g_ov.ctx) {
+    // 0.7.4: 除了 PBZFM_PROBE_ALPHA 的 host 回归，每次打开后也自动回读两次，但必须
+    // 等淡入完成（openT=1）——否则 alpha 还在 0 附近，回读必然是 0x00000000，会把
+    // "淡入中"误判成"表面全透明"。采样点用菜单本帧真正提交的面板矩形。
+    // L-B: 自动回读默认关闭（PBZFM_PROBE_RENDER=1 打开），host 回归不受影响。
+    const bool autoProbe = probeOn && g_ov.visible && g_ov.ui.openT >= 1.0f &&
+                           g_ov.autoProbeRuns < 2;
+    if (autoProbe) ++g_ov.autoProbeRuns;
+    if (((probe && probeRuns < 5) || autoProbe) && g_ov.visible && g_ov.dev && g_ov.ctx) {
         ++probeRuns;
         ComPtr<ID3D11Texture2D> backTex;
         if (SUCCEEDED(g_ov.sc->GetBuffer(0, IID_PPV_ARGS(backTex.GetAddressOf())))) {
@@ -1118,28 +1226,98 @@ void RenderFrame() {
             td.BindFlags = 0;
             td.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
             td.MiscFlags = 0;
-            // Flip-model GetBuffer(0) is stable, so one staging copy is reused.
-            if (!probeStaging && FAILED(g_ov.dev->CreateTexture2D(&td, nullptr, probeStaging.GetAddressOf())))
-                probeStaging.Reset();
-            if (probeStaging) {
-                g_ov.ctx->CopyResource(probeStaging.Get(), backTex.Get());
-                D3D11_MAPPED_SUBRESOURCE m{};
-                if (SUCCEEDED(g_ov.ctx->Map(probeStaging.Get(), 0, D3D11_MAP_READ, 0, &m))) {
-                    auto px = [&](int x, int y) {
-                        const unsigned* p = (const unsigned*)((const unsigned char*)m.pData + (size_t)y * m.RowPitch + (size_t)x * 4);
-                        unsigned v = *p;
-                        Log("[ov] probe px(%d,%d) = BGRA(0x%08X)", x, y, v);
-                    };
-                    px(400, 63);    // title bar
-                    px(300, 400);   // sidebar
-                    px(500, 350);   // content
-                    g_ov.ctx->Unmap(probeStaging.Get(), 0);
+            // Flip-model GetBuffer(0) is stable, so one staging copy is reused -
+            // but only while it still matches the buffer it is copied from.
+            D3D11_TEXTURE2D_DESC cur{};
+            if (g_ov.probeStaging) g_ov.probeStaging->GetDesc(&cur);
+            if (g_ov.probeStaging &&
+                (cur.Width != td.Width || cur.Height != td.Height || cur.Format != td.Format)) {
+                g_ov.probeStaging.Reset();
+            }
+            if (!g_ov.probeStaging &&
+                FAILED(g_ov.dev->CreateTexture2D(&td, nullptr, g_ov.probeStaging.GetAddressOf()))) {
+                g_ov.probeStaging.Reset();
+                Log("[ov] probe: staging texture creation failed - readback skipped");
+            }
+            if (g_ov.probeStaging) {
+                // H-A: ID3D11DeviceContext::CopyResource returns void, so there is
+                // no HRESULT to check (the audit's premise). The failures that
+                // actually corrupt the scan - a removed device, or a staging copy
+                // that no longer matches the back buffer - are checked here, and a
+                // failed Map skips the scan instead of reading stale memory.
+                g_ov.ctx->CopyResource(g_ov.probeStaging.Get(), backTex.Get());
+                const HRESULT hrDev = g_ov.dev->GetDeviceRemovedReason();
+                if (FAILED(hrDev)) {
+                    Log("[ov] probe: device removed hr=0x%08lX - readback skipped",
+                        (unsigned long)hrDev);
+                    g_ov.probeStaging.Reset();
+                } else {
+                    D3D11_MAPPED_SUBRESOURCE m{};
+                    const HRESULT hrMap = g_ov.ctx->Map(g_ov.probeStaging.Get(), 0, D3D11_MAP_READ, 0, &m);
+                    if (FAILED(hrMap)) {
+                        Log("[ov] probe: Map failed hr=0x%08lX - readback skipped",
+                            (unsigned long)hrMap);
+                    } else {
+                        // H-A: sample bounds come from the staging texture itself
+                        // (RowPitch/actual Width) instead of the window size.
+                        D3D11_TEXTURE2D_DESC sd{};
+                        g_ov.probeStaging->GetDesc(&sd);
+                        const int bw = (int)sd.Width;
+                        const int bh = (int)sd.Height;
+                        auto px = [&](int x, int y) {
+                            x = x < 0 ? 0 : (x >= bw ? bw - 1 : x);
+                            y = y < 0 ? 0 : (y >= bh ? bh - 1 : y);
+                            const unsigned* p = (const unsigned*)((const unsigned char*)m.pData +
+                                                                  (size_t)y * m.RowPitch + (size_t)x * 4);
+                            unsigned v = *p;
+                            Log("[ov] probe px(%d,%d) = BGRA(0x%08X)", x, y, v);
+                        };
+                        const float px0 = g_ov.ui.panelRect[0];
+                        const float py0 = g_ov.ui.panelRect[1];
+                        const float pw = g_ov.ui.panelRect[2];
+                        const float ph = g_ov.ui.panelRect[3];
+                        if (pw > 8.0f && ph > 8.0f) {
+                            px((int)(px0 + 40.0f), (int)(py0 + 12.0f));           // title bar
+                            px((int)(px0 + 40.0f), (int)(py0 + ph * 0.5f));       // sidebar
+                            px((int)(px0 + pw * 0.6f), (int)(py0 + ph * 0.5f));   // content
+                            // 面板矩形内每 3 像素取样，统计 alpha 分布：
+                            //   只有半透明底色 -> maxAlpha 约等于 panelAlpha*255、opaque≈0
+                            //   文字/边框/控件在 -> opaque 明显大于 0（几千个）
+                            const int y0 = std::max(0, (int)py0);
+                            const int y1 = std::min((int)(py0 + ph), bh);
+                            const int xa = std::max(0, (int)px0);
+                            const int xb = std::min((int)(px0 + pw), bw);
+                            int maxA = 0, opaquePx = 0, sampled = 0;
+                            for (int y = y0; y < y1; y += 3) {
+                                const unsigned* row = (const unsigned*)((const unsigned char*)m.pData +
+                                                                        (size_t)y * m.RowPitch);
+                                for (int x = xa; x < xb; x += 3) {
+                                    const int a = (int)(row[x] >> 24);
+                                    if (a > maxA) maxA = a;
+                                    if (a >= 0x80) ++opaquePx;
+                                    ++sampled;
+                                }
+                            }
+                            Log("[ov] probe scan: rect=%d,%d..%d,%d sampled=%d maxAlpha=0x%02X opaque=%d",
+                                xa, y0, xb, y1, sampled, maxA, opaquePx);
+                        } else {
+                            px(400, 63);    // title bar (host layout default)
+                            px(300, 400);   // sidebar
+                            px(500, 350);   // content
+                        }
+                        g_ov.ctx->Unmap(g_ov.probeStaging.Get(), 0);
+                    }
                 }
             }
         }
     }
     HRESULT hrPresent = g_ov.sc->Present(1, 0);
     HRESULT hrCommit = SUCCEEDED(hrPresent) ? g_ov.ddev->Commit() : hrPresent;
+    // 0.7.4 探针：打开后的第一帧无论如何都记一次 Present/Commit 结果（旧代码只在
+    // 失败时记录，成功=0x0 时看不出来到底有没有真正提交上去）。
+    if (probeOn && frameIdx == 0)
+        Log("[ov] present#0: present=0x%08lX commit=0x%08lX",
+            (unsigned long)hrPresent, (unsigned long)hrCommit);
     QueryPerformanceCounter(&p1);
     float pms = (float)((double)(p1.QuadPart - p0.QuadPart) * 1000.0 / (double)g_ov.qpcFreq.QuadPart);
     if (pms > g_ov.presentMaxMs) g_ov.presentMaxMs = pms;
@@ -1173,10 +1351,16 @@ void SetVisible(bool v) {
         // returns, the hooks must see a stale heartbeat and give the user their
         // input back instead of swallowing it forever.
         InputArmHeartbeat();
+        g_ov.framesSinceOpen = 0;   // 0.7.4 探针：新一次打开重新记录前几帧
+        g_ov.drawFullLogged = false;
+        g_ov.autoProbeRuns = 0;
         g_ov.gw->UpdateGeometry();
         if (g_ov.gw->w != g_ov.w || g_ov.gw->h != g_ov.h) {
             ResizeSwapchain(g_ov.gw->w, g_ov.gw->h);
         }
+        // Apply the opt-in exclusion while the window is still hidden, so it is
+        // already marked when it first becomes visible to the NVIDIA driver.
+        SetCaptureExclusion(g_ov.cfg && g_ov.cfg->captureExclude, "menu opening");
         SetWindowPos(g_ov.hwnd, HWND_TOPMOST, g_ov.gw->x, g_ov.gw->y, g_ov.gw->w, g_ov.gw->h, SWP_NOACTIVATE);
         ShowWindow(g_ov.hwnd, SW_SHOWNA);
         if (EnginePortActive()) {
@@ -1229,7 +1413,21 @@ void SetVisible(bool v) {
         // as a "game regained foreground" transition.
         g_ov.gameWasFg = g_ov.gw->hwnd && GetForegroundWindow() == g_ov.gw->hwnd;
         QueryPerformanceCounter(&g_ov.qpcLast);
-        Log("[ov] menu open (hotkey, cursorHiddenByUs=%d)", (int)g_ov.cursorHiddenByUs);
+        // 0.7.3 诊断：现场反馈"按 F8 打不开"时，日志里只有这一行和紧随其后的
+        // 关闭行，无法区分"窗口没摆上去 / 被别的窗口盖住 / 面板淡到看不见"。
+        // 把覆盖窗真实矩形、TOPMOST 位、面板中心点的头部窗口（WindowFromPoint：
+        // 返回的不是我们自己的 hwnd 就说明该点被别的窗口占着）一起记下来。
+        RECT wr{};
+        GetWindowRect(g_ov.hwnd, &wr);
+        const POINT pc{ (wr.left + wr.right) / 2, (wr.top + wr.bottom) / 2 };
+        const HWND atCenter = WindowFromPoint(pc);
+        Log("[ov] menu open (hotkey, cursorHiddenByUs=%d, gameFg=%d, "
+            "rect=(%ld,%ld)-(%ld,%ld) game=(%d,%d %dx%d) topmost=%d, wfp=%p ours=%d)",
+            (int)g_ov.cursorHiddenByUs, (int)g_ov.gameWasFg,
+            wr.left, wr.top, wr.right, wr.bottom,
+            g_ov.gw->x, g_ov.gw->y, g_ov.gw->w, g_ov.gw->h,
+            (int)((GetWindowLongW(g_ov.hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0),
+            (void*)atCenter, (int)(atCenter == g_ov.hwnd));
     } else {
         // H2: a pending key capture belongs to the open menu. Clear it on close
         // so (a) the hook stops swallowing gameplay keys and (b) the stale
@@ -1259,6 +1457,7 @@ void SetVisible(bool v) {
             ShowCursor(TRUE);   // our queue: back to 0 (visible), exact undo of the open drain
         }
         ShowWindow(g_ov.hwnd, SW_HIDE);
+        SetCaptureExclusion(false, "menu hidden");
         // L2: a key/button held while the menu is toggled off never produces a
         // queue event (the hook passes it to the game once closed), so ImGui
         // would keep it "down" until the next reset. Clear both here so a
@@ -1275,9 +1474,11 @@ void SetVisible(bool v) {
             g_ov.cursorVerifyAt.QuadPart = g_ov.qpcNow.QuadPart + g_ov.qpcFreq.QuadPart;
             g_ov.cursorVerifyPending = true;
         }
-        g_ov.cfg->Save(g_ov.iniPath);
+        // Closing always persists the session — but a read-only mod folder must
+        // not pretend it did. SaveConfig() logs the ERROR and skips "saved".
+        SaveConfig("menu close", false);
         SchemaSaveAllDirty();
-        Log("[ov] menu closed (config saved)");
+        Log("[ov] menu closed");
     }
     g_menuOpen.store(v, std::memory_order_release);
     RegistryDispatchMenuEvent(v);   // v2 menu open/close listeners (render thread)
@@ -1348,6 +1549,14 @@ DWORD WINAPI RenderThread(LPVOID) {
         // hook where a slow callback would stall all game input.
         RegistryFlushQueuedHotkeys();
 
+        // M-C: the hook-thread fail-safe only raised a flag (it must not touch
+        // rawState/rawList); grant it here, where the raw-input state is owned.
+        if (g_ov.rawRestoreRequest.exchange(false, std::memory_order_acq_rel)) {
+            Log("[ov] emergency input restore (heartbeat was stale) - handing input back");
+            if (g_ov.visible) SetVisible(false);   // full close path (raw/engine + config)
+            else if (!EnginePortActive()) RestoreGameRawInput();
+        }
+
         if (g_ov.graphicsLost) {
             // M12: degraded mode - the menu cannot render, so swallow toggle
             // requests while gameplay hotkeys (above) and shutdown stay clean.
@@ -1357,8 +1566,18 @@ DWORD WINAPI RenderThread(LPVOID) {
             continue;
         }
 
-        if (g_wantToggle.exchange(false, std::memory_order_acq_rel)) SetVisible(!g_ov.visible);
-        if (g_closeRequest.exchange(false, std::memory_order_acq_rel)) SetVisible(false);
+        // 0.7.3 诊断：两种关闭源原来只会写 "menu closed (config saved)"，日志上
+        // 分不出是谁关的。切换键关闭 = 又收到一次切换键按下边沿（0.7.2 实机日志里
+        // F8 每次打开后 0.1~0.6s 就被关掉，就是卡在这一条上）；UI 关闭 = Esc /
+        // 关闭按钮 / 手柄 B。只加一行日志，开关语义不变。
+        if (g_wantToggle.exchange(false, std::memory_order_acq_rel)) {
+            if (g_ov.visible) Log("[ov] menu close requested by hotkey");
+            SetVisible(!g_ov.visible);
+        }
+        if (g_closeRequest.exchange(false, std::memory_order_acq_rel)) {
+            if (g_ov.visible) Log("[ov] menu close requested by UI (Esc / close button / gamepad)");
+            SetVisible(false);
+        }
 
         if (g_ov.gw->Valid()) {
             if (!gameValid) Log("[ov] game window reacquired");
@@ -1406,28 +1625,40 @@ DWORD WINAPI RenderThread(LPVOID) {
 } // namespace
 
 // Hook-thread fail-safe (see input.cpp EmergencyDisarm): the render thread has
-// stopped consuming input while the menu claims to be open. Restore the
-// process's raw-input registration and drop the menu-open flag so both hooks
-// stop swallowing. Deliberately does NOT touch windows/ShowWindow from here -
-// the calling thread is a low-level hook, and window APIs would block on a
-// wedged window thread. A frozen frame may stay on screen until the game
-// restarts; keyboard, mouse and the toggle key all work again immediately.
-// RestoreGameRawInput is idempotent with ownership checks, so a later
-// SetVisible(false) from a recovering render thread stays correct.
+// stopped consuming input while the menu claims to be open. Drop the menu-open
+// flag so both hooks stop swallowing and ask the render thread to hand raw
+// input back.
+// M-C: this runs inside a low-level hook, and rawState/rawList are owned by the
+// render thread (open, close, 4 Hz re-steal). Calling RestoreGameRawInput here
+// would mutate a std::vector concurrently with those paths, so this only records
+// the request; the single writer grants it on its next tick (RenderThread).
+// Nothing here touches windows either: window APIs would block on a wedged
+// window thread. If the render thread never recovers, keys/buttons reach the
+// game immediately but the raw mouse stays registered on the overlay (camera
+// frozen) until the game restarts - the old code traded that rare case for a
+// data race.
 void OverlayEmergencyInputRestore() {
-    RestoreGameRawInput();
+    g_ov.rawRestoreRequest.store(true, std::memory_order_release);
     g_menuOpen.store(false, std::memory_order_release);
+}
+
+void OverlaySetCaptureExclusion(bool on) {
+    // Only meaningful while the menu is visible; SetVisible(true/false) applies
+    // the setting at the edges and clears it after hiding the window.
+    if (g_ov.visible) SetCaptureExclusion(on, "settings toggle");
 }
 
 ID3D11Device* OverlayDevice() {
     return g_ov.dev.Get();
 }
 
-bool OverlayStart(GameWindow* gw, Config* cfg, I18n* i18n, const std::wstring& iniPath) {
+bool OverlayStart(GameWindow* gw, Config* cfg, I18n* i18n, const std::wstring& iniPath,
+                  const Config* cfgBase) {
     g_ov.gw = gw;
     g_ov.cfg = cfg;
     g_ov.i18n = i18n;
     g_ov.iniPath = iniPath;
+    g_ov.cfgBase = cfgBase;
     g_ov.thread = CreateThread(nullptr, 0, RenderThread, nullptr, 0, nullptr);
     if (!g_ov.thread) {
         Log("[ov] render thread creation failed");

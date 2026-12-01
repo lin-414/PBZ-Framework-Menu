@@ -4,6 +4,7 @@
 // tab-bar pair. Nodes with a single page render as one flat row, so simple
 // mods look exactly like before; only real trees grow carets.
 #include "menu.h"
+#include "overlay.h"
 #include "config.h"
 #include "i18n.h"
 #include "layout.h"
@@ -614,13 +615,28 @@ void FrameworkSettingsPage(void*) {
 
     int langCount = 0;
     const char* const* langs = I18n::KnownLanguages(&langCount);
-    int langIdx = 0;
-    for (int i = 0; i < langCount; ++i) {
-        if (std::string(langs[i]) == i18n.Current()) { langIdx = i; break; }
+    // 第 0 项是"跟随系统"(auto)，其余是支持的具体标签。auto 的选中态按
+    // cfg.language 判断（i18n.Current() 里永远已是具体标签，用它匹配会显示错）。
+    std::vector<const char*> langItems;
+    langItems.reserve((size_t)langCount + 1);
+    langItems.push_back(i18n.T("lang_auto"));
+    for (int i = 0; i < langCount; ++i) langItems.push_back(langs[i]);
+    int langIdx = 2;   // 兜底高亮 en-US（未知标签在 I18n 里已归一到 en-US）
+    if (IsAutoLanguage(cfg.language.c_str())) {
+        langIdx = 0;
+    } else {
+        for (int i = 0; i < langCount; ++i) {
+            if (std::string(langs[i]) == i18n.Current()) { langIdx = i + 1; break; }
+        }
     }
-    const int langSel = widgets::Combo(i18n.T("language"), langIdx, langs, langCount);
-    if (langSel != langIdx && i18n.SetLanguage(langs[langSel])) {
-        cfg.language = langs[langSel];
+    const int langSel = widgets::Combo(i18n.T("language"), langIdx, langItems.data(),
+                                       (int)langItems.size());
+    if (langSel != langIdx) {
+        const char* want = langSel == 0 ? "auto" : langs[langSel - 1];
+        // 0.7.7 (L-C): I18n 把未知标签归一到 en-US，SetLanguage 没有失败路径，
+        // 因此不再有"切换失败"分支；cfg.language 保留原始值（auto 也原样存）。
+        i18n.SetLanguage(want);
+        cfg.language = want;
         ui.requestSave = true;
     }
     widgets::SliderFloat(i18n.T("ui_scale"), &cfg.uiScale, kUiScaleMin, kUiScaleMax, "%.2fx");
@@ -656,6 +672,15 @@ void FrameworkSettingsPage(void*) {
     // Documents\PBZ\PBZFM\fonts. The atlas rebuild happens on the render
     // thread before the next frame (requestFontReload), never mid-frame.
     FontControls(cfg, i18n, ui);
+
+    // 0.8.3: opt-in capture exclusion. Default off because NVIDIA's driver
+    // refuses Instant Replay while any window reports WDA_EXCLUDEFROMCAPTURE.
+    if (widgets::Switch(i18n.T("capture_exclude"), &cfg.captureExclude,
+                        ImGui::GetIO().DeltaTime)) {
+        OverlaySetCaptureExclusion(cfg.captureExclude);
+        ui.requestSave = true;
+    }
+    if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", i18n.T("capture_exclude_hint"));
 
     ImGui::Separator();
 
@@ -731,8 +756,9 @@ void FrameworkSettingsPage(void*) {
     ImGui::Separator();
 
     if (ImGui::Button(i18n.T("save"), ImVec2(std::min(150.0f * scale, std::max(1.0f, ImGui::GetContentRegionAvail().x)), 0.0f))) {
+        // 0.7.5+: the toast is pushed by the overlay AFTER the write, so an
+        // unwritable config folder shows "save failed" instead of "saved".
         ui.requestSave = true;
-        ui.PushToast(i18n.T("saved"));
     }
 }
 
@@ -784,6 +810,12 @@ void DrawMenu(Config& cfg, I18n& i18n, MenuUi& ui, float dt) {
         it->ttl -= dt;
         if (it->ttl <= 0.0f) it = ui.toasts.erase(it);
         else ++it;
+    }
+    // 0.7.6: the previous session's close-time save failed while the menu was
+    // already hidden. Report it once, on the first frame of this open.
+    if (ui.pendingSaveFailed) {
+        ui.pendingSaveFailed = false;
+        ui.PushToast(i18n.T("save_failed"));
     }
     ui.capturing = g_captureMode.load(std::memory_order_relaxed) == 1;
     s_cfg = &cfg;
@@ -892,6 +924,16 @@ void DrawMenu(Config& cfg, I18n& i18n, MenuUi& ui, float dt) {
     ImGui::Begin(i18n.T("title"), nullptr,
                  ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoSavedSettings);
     ImGui::PopStyleColor(4);
+    // 0.7.4 探针：Begin() 之后取真实矩形（尺寸约束/裁剪都已生效），交给 overlay 记日志。
+    {
+        const ImVec2 wp = ImGui::GetWindowPos();
+        const ImVec2 ws = ImGui::GetWindowSize();
+        ui.panelRect[0] = wp.x;
+        ui.panelRect[1] = wp.y;
+        ui.panelRect[2] = ws.x;
+        ui.panelRect[3] = ws.y;
+        ui.panelAlpha = cfg.uiOpacity * fade;
+    }
     // Keep the logical geometry in sync with a user drag, but do not bake a
     // display-edge clamp into it (the review case: 1.8x panel height is
     // clamped to the 720p client, then lowering the scale must not shrink it
@@ -1111,11 +1153,10 @@ void DrawMenu(Config& cfg, I18n& i18n, MenuUi& ui, float dt) {
     // schema page being viewed) - the same work the footer save button does.
     if (ImGui::Shortcut(ImGuiMod_Ctrl | ImGuiKey_S)) {
         if (selSettings) {
+            // toast comes from the overlay once the write actually succeeded
             ui.requestSave = true;
-            ui.PushToast(i18n.T("saved"));
         } else if (currentSchema) {
-            SchemaSaveConfigNow(currentSchema);
-            ui.PushToast(i18n.T("saved"));
+            ui.PushToast(i18n.T(SchemaSaveConfigNow(currentSchema) ? "saved" : "save_failed"));
         }
     }
     // Esc: with a popup open (capture modal, combo list) the nav layer closes
@@ -1150,8 +1191,7 @@ void DrawMenu(Config& cfg, I18n& i18n, MenuUi& ui, float dt) {
     if (currentSchema) {
         ImGui::SameLine();
         if (ImGui::Button(i18n.T("save"), ImVec2(footerBtnW, 0.0f))) {
-            SchemaSaveConfigNow(currentSchema);
-            ui.PushToast(i18n.T("saved"));
+            ui.PushToast(i18n.T(SchemaSaveConfigNow(currentSchema) ? "saved" : "save_failed"));
         }
     }
     // Right-aligned key hints; skipped when the row is too narrow for them.
